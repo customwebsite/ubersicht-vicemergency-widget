@@ -145,6 +145,67 @@ export const command = `
 
 import { run } from "uebersicht";
 
+// ─────────────────────────────────────────────────────────────
+// ▸ UPDATE FROM GITHUB — settings panel "Update from GitHub" link
+// ─────────────────────────────────────────────────────────────
+
+const WIDGET_VERSION = "1.10.0"; // keep in step with @version above
+const GITHUB_REPO = "customwebsite/ubersicht-vicemergency-widget";
+const RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
+
+// Asks GitHub for the latest release; when it is newer, downloads its vicemergency.widget.zip,
+// keeps a copy of the installed vicemergency.jsx in ~/.vicemergency-backup and puts the new one
+// in its place (Übersicht reloads the widget when the file changes).
+// Prints one line: "same|newer|updated <version>", or "error <reason>".
+const updateCommand = (current) => `
+  R=$(curl -sf --max-time 15 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" 2>/dev/null);
+  T=$(printf '%s' "$R" | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4);
+  if [ -z "$T" ]; then echo "error GitHub did not answer"; exit 0; fi;
+  V=$(printf '%s' "$T" | tr -d 'vV');
+  C=$(awk -v a="${current}" -v b="$V" 'BEGIN{split(a,x,".");split(b,y,".");for(i=1;i<=3;i++){if(x[i]+0<y[i]+0){print "older";exit} if(x[i]+0>y[i]+0){print "newer";exit}} print "same"}');
+  if [ "$C" != "older" ]; then echo "$C $V"; exit 0; fi;
+  F="";
+  for D in "$HOME/Library/Application Support/Übersicht/widgets" "$PWD"; do
+    [ -d "$D" ] || continue;
+    F=$(find "$D" -maxdepth 3 -name 'vicemergency.jsx' -type f -exec grep -l 'VicEmergency Desktop Widget' {} + 2>/dev/null | head -1);
+    [ -n "$F" ] && break;
+  done;
+  if [ -z "$F" ]; then echo "error installed widget file not found"; exit 0; fi;
+  TMP=$(mktemp -d);
+  if ! curl -sfL --max-time 60 -o "$TMP/w.zip" "https://github.com/${GITHUB_REPO}/releases/download/$T/vicemergency.widget.zip"; then echo "error download of $T failed"; rm -rf "$TMP"; exit 0; fi;
+  if ! unzip -q -o "$TMP/w.zip" -d "$TMP" 2>/dev/null; then echo "error $T zip is damaged"; rm -rf "$TMP"; exit 0; fi;
+  N=$(find "$TMP" -name 'vicemergency.jsx' -type f | head -1);
+  if [ -z "$N" ] || ! grep -q 'export const render' "$N"; then echo "error $T has no widget file"; rm -rf "$TMP"; exit 0; fi;
+  mkdir -p "$HOME/.vicemergency-backup" && cp "$F" "$HOME/.vicemergency-backup/vicemergency-${current}.jsx" || { echo "error could not back up the installed widget"; rm -rf "$TMP"; exit 0; };
+  cp "$N" "$F.new" && chmod 644 "$F.new" && mv "$F.new" "$F" || { echo "error could not replace $F"; rm -rf "$TMP"; exit 0; };
+  rm -rf "$TMP";
+  echo "updated $V";
+`;
+
+const notify = (msg) =>
+  run(`osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "VicEmergency widget"' -e 'end run' ${shq(msg)}`);
+
+const updateFromGithub = (e) => {
+  e.stopPropagation();
+  const link = e.currentTarget;
+  const status = link.closest('.ve-update')?.querySelector('.ve-update-status');
+  if (link.dataset.busy) return;
+  link.dataset.busy = "1";
+  link.classList.add('ve-update-busy');
+  const say = (t) => { if (status) status.textContent = t; };
+  say("Checking GitHub…");
+  run(updateCommand(WIDGET_VERSION)).then((out) => {
+    const line = String(out || "").trim().split("\n").pop() || "error no answer";
+    const [kind, ...rest] = line.split(" ");
+    const v = rest.join(" ");
+    if (kind === "same") say(`v${WIDGET_VERSION} is the latest version.`);
+    else if (kind === "newer") say(`v${WIDGET_VERSION} is newer than the latest release (v${v}).`);
+    else if (kind === "updated") { say(`Updated to v${v} — reloading…`); notify(`Updated from v${WIDGET_VERSION} to v${v}. The old version is in ~/.vicemergency-backup.`); }
+    else { say(`Update failed: ${v}.`); notify(`Update failed: ${v}.`); }
+  }).catch(() => { say("Update failed: could not run the updater."); })
+    .finally(() => { delete link.dataset.busy; link.classList.remove('ve-update-busy'); });
+};
+
 export const init = (dispatch) => {};
 
 // Persistent state (survives re-renders, resets on widget reload)
@@ -2327,6 +2388,12 @@ export const render = ({ output }) => {
           <span className="ve-settings-save" onClick={saveSettings}>Save</span>
           <span className="ve-settings-cancel" onClick={toggleSettings}>Cancel</span>
         </div>
+        <div className="ve-update">
+          <span className="ve-update-link" title={`Download the latest release from github.com/${GITHUB_REPO} and install it`}
+                onClick={updateFromGithub}>{"\u2B07\uFE0F"} Update from GitHub</span>
+          <span className="ve-update-status">v{WIDGET_VERSION} installed</span>
+          <span className="ve-update-notes" onClick={(e) => { e.stopPropagation(); run(`open '${RELEASES_URL}'`); }}>What's new</span>
+        </div>
         <div className="ve-settings-scroll">
         <div className="ve-settings-grid">
           <label>Zone name</label>
@@ -2940,6 +3007,28 @@ export const className = `
   }
 
   .ve-settings-cancel:hover { background: rgba(255,255,255,0.10); }
+
+  .ve-update {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 10px;
+    color: #8E8E93;
+    margin-bottom: 10px;
+  }
+
+  .ve-update-link,
+  .ve-update-notes {
+    color: #4A90D9;
+    cursor: pointer;
+    white-space: nowrap;
+    user-select: none;
+  }
+
+  .ve-update-link { font-weight: 600; }
+  .ve-update-link:hover, .ve-update-notes:hover { text-decoration: underline; }
+  .ve-update-busy { opacity: 0.5; cursor: progress; }
+  .ve-update-status { flex: 1; }
 
   .ve-collapsed .ve-settings { display: none !important; }
 

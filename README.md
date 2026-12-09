@@ -37,6 +37,7 @@ Fetches directly from the official [VicEmergency](https://emergency.vic.gov.au) 
 - **Feed health indicator** — green dot in the banner confirms the feed is responding
 - **Three-tier feed fallback** — GeoJSON → JSON → XML with automatic recovery
 - **Persistent config** — settings saved to `~/.vicemergency-config.json`, survives widget reloads
+- **Update from GitHub** — in ⚙️ Settings, click **⬇️ Update from GitHub** to install the latest release in place (the old file is kept in `~/.vicemergency-backup`); **What's new** opens the release notes
 
 ---
 
@@ -55,6 +56,10 @@ Fetches directly from the official [VicEmergency](https://emergency.vic.gov.au) 
 ```bash
 cp vicemergency.jsx ~/Library/Application\ Support/Übersicht/widgets/
 ```
+
+### Update
+
+Click ⚙️ → **⬇️ Update from GitHub**. The widget checks the [latest release](https://github.com/customwebsite/ubersicht-vicemergency-widget/releases/latest), and if it is newer it downloads it, keeps your current `vicemergency.jsx` in `~/.vicemergency-backup`, and installs the new one; Übersicht reloads the widget by itself. Your settings in `~/.vicemergency-config.json` are kept.
 
 ### Set Your Location
 
