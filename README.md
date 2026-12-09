@@ -2,7 +2,7 @@
 
 Victorian emergency incidents on your macOS desktop with live map, warning levels, and category breakdown.
 
-Fetches directly from the official [VicEmergency](https://emergency.vic.gov.au) GeoJSON feed, plus recent earthquakes from [Geoscience Australia](https://earthquakes.ga.gov.au) — no Home Assistant or other server required.
+Fetches directly from the official [VicEmergency](https://emergency.vic.gov.au) GeoJSON feed, fire danger ratings from the [CFA](https://www.cfa.vic.gov.au) forecast feeds, plus recent earthquakes from [Geoscience Australia](https://earthquakes.ga.gov.au) — no Home Assistant or other server required.
 
 ![screenshot](screenshot.png)
 
@@ -17,7 +17,7 @@ Fetches directly from the official [VicEmergency](https://emergency.vic.gov.au) 
 - **Heat health & thunderstorm asthma** — a Heat Health Alert or a moderate/high epidemic thunderstorm asthma forecast for your district appears next to the fire danger rating. Nothing is shown on ordinary days
 - **Issue times** — each warning shows when it was issued and each incident when it was last updated, so you can tell fresh news from old
 - **Map symbols** — warnings are drawn as triangles in the Australian Warning System colours, growing with the warning level; incidents are circles styled by status: solid while crews are responding, faded once under control, dashed outline when safe or complete
-- **Feed health** — the footer shows when VicEmergency last published its data; a ⚠️ appears if the data is stale, a backup feed is in use or the earthquake feed is down
+- **Feed health** — the footer shows when VicEmergency last published its data; a ⚠️ appears if the data is stale, a backup feed (VicEmergency or fire danger) is in use or the earthquake feed is down
 - **CFA district radio** — each CFA incident (in the list and in its map popup) links to the Broadcastify feed of the CFA dispatch channel for that incident's CFA district (listening requires a free Broadcastify account)
 - **Category filter** — click a category chip to show only those incidents in the list and on the map; click it again (or ✕ Show all, the zone name, or an empty part of the widget) to show everything
 - **Scrolling incident list** — the list scrolls on its own so the map always stays on screen
@@ -148,7 +148,15 @@ Alerts use macOS notifications sent by Übersicht. The first time one appears, m
 
 ### Fire Danger Rating & Total Fire Ban
 
-The 4-day fire danger outlook, Total Fire Ban status, Heat Health Alerts and thunderstorm asthma forecasts come with the VicEmergency feed, per fire weather district. The district is chosen from your home location using CFA's list of councils in each district ([Find your fire weather district](https://www.cfa.vic.gov.au/warnings-restrictions/find-your-fire-weather-district)); near a district boundary check the district shown and set `FIRE_DISTRICT` in ⚙️ settings if needed. When no rating has been issued for any of the four days (usually outside the fire season) a single "No fire danger rating issued" line is shown instead.
+The 4-day fire danger outlook and Total Fire Ban status come from the same sources, in the same order, as the [CFA Fire Danger Forecast](https://github.com/customwebsite/homeassistant-4-day-forecast) Home Assistant integration:
+
+1. **CFA combined feed:** `www.cfa.vic.gov.au/cfa/rssfeed/tfbfdrforecast_rss.xml` (all nine districts)
+2. **VicEmergency feed:** the `conditions` block of `osom-geojson.json`
+3. **CFA district feed:** `www.cfa.vic.gov.au/cfa/rssfeed/{district}-firedistrict_rss.xml`, where `{district}` is the name without spaces (`central`, `northcentral`, `westandsouthgippsland` …), fetched only when the first two have no fire danger data
+
+Each forecast day is matched to its date, so a forecast fetched before midnight is never shown as today's. Total Fire Ban is read from the district's own YES/NO line, otherwise from the declaration (the districts it names, or the whole State). Hover over the feed dot to see which source is in use; the footer ⚠️ shows when a backup source is in use, or when the CFA data was published more than 30 minutes ago.
+
+Heat Health Alerts and thunderstorm asthma forecasts come from the VicEmergency feed only, per fire weather district. The district is chosen from your home location using CFA's list of councils in each district ([Find your fire weather district](https://www.cfa.vic.gov.au/warnings-restrictions/find-your-fire-weather-district)); near a district boundary check the district shown and set `FIRE_DISTRICT` in ⚙️ settings if needed. When no rating has been issued for any of the four days (usually outside the fire season) a single "No fire danger rating issued" line is shown instead.
 
 ### Emergency Radio
 
@@ -184,9 +192,9 @@ If the primary GeoJSON endpoint fails:
 
 1. **Primary:** `emergency.vic.gov.au/public/osom-geojson.json` (full geometry, CAP warnings)
 2. **Fallback JSON:** `data.emergency.vic.gov.au/Show?pageId=getIncidentJSON` (flat lat/lon, incidents only)
-3. **Fallback XML:** `data.emergency.vic.gov.au/Show?pageId=getIncidentXML` (flat lat/lon, incidents only)
+3. **Fallback XML:** `data.emergency.vic.gov.au/Show?pageId=getIncidentXML` (incident number and position as attributes with kebab-case tags; the older `<id>`/`<lat>`/`<lon>` layout is also read)
 
-The feed status dot in the banner indicates the active source: green for primary GeoJSON, amber for a fallback endpoint, red on total failure. Fallback feeds have reduced data (no warning polygons, no CAP event types) but still provide incident locations and categories.
+The feed status dot in the banner indicates the active source: green for primary GeoJSON, amber for a fallback endpoint, red on total failure. Fallback feeds have reduced data (no warning polygons, no CAP event types, no heat or asthma alerts) but still provide incident locations and categories; fire danger then comes from the CFA feeds.
 
 ### Category Groups
 
