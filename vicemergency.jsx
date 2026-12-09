@@ -69,7 +69,7 @@ export const command = `
     else
       FEED=$(curl -sf --compressed --max-time 10 "https://data.emergency.vic.gov.au/Show?pageId=getIncidentXML" 2>/dev/null);
       if [ -n "$FEED" ]; then
-        echo "{\\"_format\\":\\"xml\\",\\"data\\":\\"XMLSTART\\"}" | sed "s/XMLSTART/$(echo "$FEED" | base64 | tr -d '\\n')/";
+        printf '{"_format":"xml","data":"%s"}\\n' "$(printf '%s' "$FEED" | base64 | tr -d '\\n')";
       else
         echo "{\\"error\\":true}";
       fi;
@@ -435,55 +435,40 @@ function parseJSONFallback(data, cfg) {
   return incidents;
 }
 
+// base64 text from the shell command, decoded as UTF-8 (a leading BOM is dropped)
+function b64Text(b64) {
+  try {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder("utf-8").decode(bytes).replace(/^\uFEFF/, "");
+  } catch (e) {
+    return "";
+  }
+}
+
+// The live XML feed is <array-list><incident incident-no=".." latitude=".." longitude="..">
+// with kebab-case child tags (<incident-status>, <feed-type>, ...). Each incident is
+// turned into the JSON fallback's field names (incident-no → incidentNo) and read the
+// same way. The older layout with <id>, <lat>, <lon> children is still understood.
 function parseXMLFallback(data, cfg) {
   // data is base64-encoded XML string
-  const xmlStr = typeof data === "string" ? atob(data) : "";
+  const xmlStr = typeof data === "string" ? b64Text(data) : "";
   if (!xmlStr) return [];
 
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(xmlStr, "text/xml");
-  const items = doc.querySelectorAll("incident");
-  const incidents = [];
-
-  for (const el of items) {
-    const txt = (tag) => { const n = el.querySelector(tag); return n ? n.textContent.trim() : ""; };
-    const id = txt("id");
-    if (!id) continue;
-
-    if (cfg.EXCLUDE_BURN_AREA && txt("feedType") === "burn-area") continue;
-
-    const lat = parseFloat(txt("lat"));
-    const lon = parseFloat(txt("lon") || txt("long"));
-    if (!lat || !lon) continue;
-
-    const dist = haversine(cfg.HOME_LAT, cfg.HOME_LON, lat, lon);
-    if (dist > cfg.RADIUS_KM) continue;
-
-    const bearing = compassBearing(cfg.HOME_LAT, cfg.HOME_LON, lat, lon);
-    const category1 = txt("category1");
-    const group = getGroup(category1, null, txt("category2"));
-    const warningLevel = FEEDTYPE_WARNING[txt("feedType")] || null;
-
-    incidents.push({
-      id,
-      title: txt("sourceTitle"),
-      category1,
-      category2: txt("category2"),
-      eventType: null,
-      feedType: txt("feedType") || "incident",
-      status: txt("status"),
-      location: txt("location"),
-      sourceOrg: txt("sourceOrg"),
-      resources: parseInt(txt("resources")) || 0,
-      group,
-      warningLevel,
-      distance: Math.round(dist * 10) / 10,
-      bearing,
-      lat,
-      lon,
-    });
+  const doc = new DOMParser().parseFromString(xmlStr, "text/xml");
+  const camel = (name) => name.replace(/-([a-z0-9])/gi, (m, c) => c.toUpperCase());
+  const items = [];
+  for (const el of Array.from(doc.querySelectorAll("incident"))) {
+    const item = {};
+    for (const a of Array.from(el.attributes)) item[camel(a.name)] = a.value;
+    for (const child of Array.from(el.children)) {
+      const text = child.textContent.trim();
+      if (text) item[camel(child.tagName)] = text;
+    }
+    items.push(item);
   }
-  return incidents;
+  return parseJSONFallback(items, cfg);
 }
 
 // Geoscience Australia earthquakes (earthquakes.ga.gov.au) — past 7 days, GeoJSON
