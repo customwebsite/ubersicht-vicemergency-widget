@@ -54,7 +54,9 @@ const WIDGET_POSITION = {         // Screen position (edit here, not in settings
 
 export const refreshFrequency = 120_000; // 2 minutes
 
-// Three-tier feed fallback: GeoJSON → JSON → XML with format tagging
+// Three-tier feed fallback: GeoJSON → JSON → XML with format tagging.
+// Fire danger: CFA combined RSS feed; when it fails and the VicEmergency feed has no
+// conditions (fire danger), the nine CFA per-district RSS feeds.
 export const command = `
   echo '{"config":';
   cat ${CONFIG_PATH} 2>/dev/null || echo '{}';
@@ -74,6 +76,25 @@ export const command = `
         echo "{\\"error\\":true}";
       fi;
     fi;
+  fi;
+  echo ',"cfa":';
+  CFA=https://www.cfa.vic.gov.au/cfa/rssfeed;
+  CS="central northcentral northeast northerncountry southwest mallee wimmera eastgippsland westandsouthgippsland";
+  X=$(curl -sf --compressed --max-time 10 "$CFA/tfbfdrforecast_rss.xml" 2>/dev/null);
+  if printf '%s' "$X" | grep -q '<item>'; then
+    printf '{"combined":"%s"}\\n' "$(printf '%s' "$X" | base64 | tr -d '\\n')";
+  else
+    case "$FEED" in
+      *'"fdr"'*) echo 'null';;
+      *)
+        CD="$HOME/.vicemergency-cfa"; mkdir -p "$CD"; rm -f "$CD/"*.xml;
+        echo "$CS" | tr ' ' '\\n' | xargs -P 9 -I{} curl -sf --compressed --max-time 10 -o "$CD/{}.xml" "$CFA/{}-firedistrict_rss.xml";
+        printf '{"districts":{'; S="";
+        for D in $CS; do
+          if grep -q '<item>' "$CD/$D.xml" 2>/dev/null; then printf '%s"%s":"%s"' "$S" "$D" "$(base64 < "$CD/$D.xml" | tr -d '\\n')"; S=","; fi;
+        done;
+        echo '}}';;
+    esac;
   fi;
   echo ',"quakes":';
   QUAKES=$(curl -sf --compressed --max-time 10 "https://earthquakes.ga.gov.au/geoserver/earthquakes/wfs?service=WFS&request=getfeature&typeNames=earthquakes:earthquakes_seven_days&outputFormat=application/json" 2>/dev/null);
@@ -690,7 +711,7 @@ function pickRadio(cfg) {
 
 // ─────────────────────────────────────────────────────────────
 // ▸ FIRE DANGER — rating and Total Fire Ban for the home fire weather district
-// Ratings come with the VicEmergency feed (properties.conditions). District is
+// Ratings come from the CFA feeds or the VicEmergency feed (see FIRE DANGER SOURCES). District is
 // picked from the nearest town; towns follow CFA's council-to-district list
 // ("Find your fire weather district"). Override with FIRE_DISTRICT.
 // ─────────────────────────────────────────────────────────────
@@ -791,32 +812,249 @@ function melbDate(d) {
   return d.toLocaleDateString("en-CA", { timeZone: "Australia/Melbourne" }); // YYYY-MM-DD
 }
 
-// { district, today: {rating, tfb, date}, tomorrow: {...} } or null when unavailable
-function fireInfo(conditions, cfg) {
-  const district = pickFireDistrict(cfg);
-  if (!conditions || !district) return district ? { district, unavailable: true } : null;
-  const today = melbDate(new Date());
-  const tomorrow = melbDate(new Date(Date.now() + 86400000));
-  const day = (src, date) => src && src.fdr ? {
-    date,
-    rating: String((src.fdr || {})[district] || "").toUpperCase(),
-    tfb: /^YES/i.test(String((src.tfb || {})[district] || "")),
-  } : null;
-  const forecasts = Array.isArray(conditions.forecasts) ? conditions.forecasts : [];
-  const byDate = (date) => forecasts.find((f) => f.date && melbDate(new Date(f.date)) === date);
-  // Up to four days: today plus the forecast days that follow
-  const days = [day(byDate(today) || conditions, today)];
-  for (const f of forecasts) {
-    const date = f.date ? melbDate(new Date(f.date)) : "";
-    if (date > today && days.length < 4) days.push(day(f, date));
+// ─────────────────────────────────────────────────────────────
+// ▸ FIRE DANGER SOURCES — same order and parsing as the CFA Fire Danger Forecast
+// Home Assistant integration (cfa_fire_forecast):
+//   1. CFA combined RSS feed (tfbfdrforecast_rss.xml, all districts)
+//   2. VicEmergency feed conditions (properties.conditions)
+//   3. CFA per-district RSS feed ({district}-firedistrict_rss.xml)
+// Every day carries its own date and days are lined up with today, so a forecast
+// fetched yesterday is never shown as today. Heat health and thunderstorm asthma
+// come only from the VicEmergency conditions.
+// ─────────────────────────────────────────────────────────────
+
+const FIRE_RATINGS = ["NO RATING", "LOW-MODERATE", "MODERATE", "HIGH", "EXTREME", "CATASTROPHIC"];
+const FIRE_STALE_MIN = 30;   // source published longer ago than this: data is stale
+const FIRE_SOURCE_LABEL = { cfa: "CFA forecast feed", vicemergency: "VicEmergency", "cfa-district": "CFA district feed" };
+
+// CFA feed file name of a district: northcentral, westandsouthgippsland, ...
+function cfaFeedSlug(district) {
+  return String(district || "").toLowerCase().replace(/[^a-z]/g, "");
+}
+
+// "West & South Gippsland" and "West and South Gippsland" are the same district
+function districtKey(name) {
+  return String(name || "").trim().toUpperCase().replace(/\s*&\s*/g, " AND ").replace(/\s+/g, " ");
+}
+
+// District names, longest first so "North Central" wins over "Central"
+const FIRE_NAMES_ALT = FIRE_DISTRICTS.flatMap((n) => [n, n.replace(" and ", " & ")])
+  .sort((a, b) => b.length - a.length).join("|");
+// "Central: MODERATE" (ratings section of an RSS item)
+const RE_FDR_LINE = new RegExp("(?:^|[^\\w-])(" + FIRE_NAMES_ALT + "):\\s*(NO RATING|LOW-MODERATE|MODERATE|HIGH|EXTREME|CATASTROPHIC)\\b", "gi");
+// "Central: NO - RESTRICTIONS MAY APPLY" / "Mallee: YES - TOTAL FIRE BAN IN FORCE" (combined feed)
+const RE_TFB_LINE = new RegExp("(?:^|[^\\w-])(" + FIRE_NAMES_ALT + "):\\s*(YES|NO)\\b", "gi");
+const RE_TFB_NO = /is\s+not\s+currently\s+a\s+day\s+of\s+Total\s+Fire\s+Ban/i;
+const RE_TFB_DECLARED = /(?:has\s+been\s+)?declared\s+a\s+day\s+of\s+Total\s+Fire\s+Ban/i;
+const RE_TFB_IS = /is\s+(?:currently\s+)?a\s+day\s+of\s+Total\s+Fire\s+Ban/i;
+const RE_TFB_STATEWIDE = /(?:whole\s+(?:of\s+the\s+)?State\s+of\s+Victoria|statewide|state-wide)/i;
+const RE_TFB_DISTRICT_LIST = /Total\s+Fire\s+Ban\s+(?:in\s+the\s+|for\s+the\s+)([\s\S]*?)(?:district\(?s?\)?|$)/i;
+const RE_FORECAST_TITLE = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Today|Tomorrow)/i;
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+// Is the district named in a Total Fire Ban declaration's district list?
+// "Central" must not match inside "North Central"; "and" may be written "&".
+function namedInList(list, district) {
+  const re = new RegExp("(^|\\W)" + district.replace(/ and /g, "\\s+(?:and|&)\\s+"), "gi");
+  for (const m of list.matchAll(re)) {
+    if (district === "Central" && /North $/i.test(list.slice(0, m.index + m[1].length))) continue;
+    return true;
   }
-  const heat = String((conditions.heat || {})[district] || "");
-  const asthma = String((conditions.asthma || {})[district] || "");
+  return false;
+}
+
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00A0" };
+// HTML description → plain text (entities decoded, tags become spaces)
+function feedText(html) {
+  return String(html || "")
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => e[0] === "#"
+      ? String.fromCodePoint(/^#x/i.test(e) ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10))
+      : (ENTITIES[e.toLowerCase()] !== undefined ? ENTITIES[e.toLowerCase()] : m))
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ").trim();
+}
+
+// A known rating, "NO RATING" for blanks, else "UNKNOWN"
+function normaliseRating(value) {
+  let text = String(value || "").trim().toUpperCase().replace(/\u2013/g, "-");
+  if (!text || ["NONE", "N/A", "NIL"].includes(text)) return "NO RATING";
+  text = text.replace(/\s*-\s*/g, "-");
+  if (FIRE_RATINGS.includes(text)) return text;
+  if (text === "NO-RATING" || text === "NORATING") return "NO RATING";
+  return "UNKNOWN";
+}
+
+// ISO time (no offset = UTC) or RFC 2822 (CFA pubDate) → Date, or null
+function parseTime(value) {
+  if (!value || typeof value !== "string") return null;
+  let s = value.trim();
+  if (/^\d{4}-\d\d-\d\d[T ]\d/.test(s)) {
+    s = s.replace(" ", "T");
+    if (!/(Z|[+-]\d\d:?\d\d)$/i.test(s)) s += "Z";
+  }
+  const d = new Date(s);
+  return isNaN(d) ? null : d;
+}
+
+// RSS item title "Wednesday, 09 December 2026" → "2026-12-09"
+function titleDate(title) {
+  const m = /(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})/.exec(title || "");
+  if (!m) return null;
+  const day = parseInt(m[1], 10), mon = MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()), year = parseInt(m[3], 10);
+  if (mon < 0) return null;
+  const d = new Date(Date.UTC(year, mon, day));
+  return d.getUTCDate() === day && d.getUTCMonth() === mon ? d.toISOString().slice(0, 10) : null;
+}
+
+const plusDays = (iso, n) => new Date(Date.parse(iso + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+
+// Line days up with today, today+1, ...; past days are dropped, a day with no
+// forecast is null, days without a date keep their position in the feed.
+function alignDays(days, today, count = 4) {
+  const slots = new Array(count).fill(null);
+  days.forEach((day, pos) => {
+    let offset = pos;
+    if (day.date) {
+      const diff = Date.parse(day.date + "T00:00:00Z") - Date.parse(today + "T00:00:00Z");
+      if (!isNaN(diff)) offset = Math.round(diff / 86400000);
+    }
+    if (offset >= 0 && offset < count && !slots[offset]) slots[offset] = day;
+  });
+  return slots;
+}
+
+// One RSS item, one district. Only lines naming the district are used: a district
+// that is not listed gets "UNKNOWN", never another district's rating.
+function parseCfaItem(html, district) {
+  const text = feedText(html);
+  const want = districtKey(district);
+  let rating = "UNKNOWN";
+  for (const m of text.matchAll(RE_FDR_LINE)) {
+    if (districtKey(m[1]) === want) { rating = m[2].toUpperCase(); break; }
+  }
+  // Total Fire Ban: the combined feed's "District: YES/NO" line, otherwise the declaration sentence
+  let tfb = null;
+  for (const m of text.matchAll(RE_TFB_LINE)) {
+    if (districtKey(m[1]) === want) { tfb = m[2].toUpperCase() === "YES"; break; }
+  }
+  if (tfb === null) {
+    if (RE_TFB_NO.test(text)) tfb = false;
+    else if (RE_TFB_DECLARED.test(text) || RE_TFB_IS.test(text)) {
+      if (RE_TFB_STATEWIDE.test(text)) tfb = true;
+      else {
+        const m = RE_TFB_DISTRICT_LIST.exec(text);
+        // Declared but the district list can't be read: assume it applies
+        tfb = m ? namedInList(m[1], district) : true;
+      }
+    } else tfb = false;
+  }
+  return { rating, tfb };
+}
+
+// CFA RSS → { pubDate, days: { district: [{date, rating, tfb}] } } for the given districts.
+// Throws when the feed is not RSS or has no forecast items.
+function parseCfaRss(xml, districts) {
+  const doc = new DOMParser().parseFromString(xml, "text/xml");
+  const kids = (el, name) => Array.from(el ? el.children : []).filter((c) => c.tagName === name);
+  const channel = doc.getElementsByTagName("parsererror").length ? null : kids(doc.documentElement, "channel")[0];
+  if (!channel) throw new Error("not an RSS feed");
+  const pubEl = kids(channel, "pubDate")[0];
+  const pubDate = (pubEl && pubEl.textContent.trim()) || null;
+  const items = [];
+  for (const item of kids(channel, "item")) {
+    const title = kids(item, "title")[0], desc = kids(item, "description")[0];
+    if (!title || !desc || !RE_FORECAST_TITLE.test(title.textContent.trim())) continue;
+    items.push([title.textContent.trim(), desc.textContent]);
+  }
+  if (!items.length) throw new Error("no forecast items");
+  const days = {};
+  for (const district of districts) {
+    days[district] = items.map(([title, html]) => ({ date: titleDate(title), ...parseCfaItem(html, district) }));
+  }
+  return { pubDate, days };
+}
+
+// VicEmergency conditions → { district: [{date, rating, tfb, heat, asthma}] }. The undated
+// top-level block is today's conditions (dated by the feed's lastUpdated) and is used
+// only when no dated forecast covers that day.
+function parseVicConditions(conditions, lastUpdated) {
+  const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  const lookup = (block, district) => {
+    if (!isObj(block)) return null;
+    const hit = Object.keys(block).find((k) => districtKey(k) === districtKey(district));
+    return hit === undefined ? null : block[hit];
+  };
+  const feedToday = melbDate(parseTime(lastUpdated) || new Date());
+  const blocks = [];
+  for (const fc of Array.isArray(conditions.forecasts) ? conditions.forecasts : []) {
+    if (!isObj(fc)) continue;
+    const t = parseTime(fc.date);
+    blocks.push([t ? melbDate(t) : null, fc]);
+  }
+  if (!blocks.some(([date]) => date === feedToday)) blocks.unshift([feedToday, conditions]);
+  const sortKey = (b) => b[0] || "9999-12-31";
+  blocks.sort((a, b) => (sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0));
+  const days = {};
+  for (const district of FIRE_DISTRICTS) {
+    days[district] = blocks.map(([date, block]) => {
+      const raw = lookup(block.fdr, district);
+      return {
+        date,
+        rating: raw == null ? "UNKNOWN" : normaliseRating(raw),
+        tfb: /^\s*YES/i.test(String(lookup(block.tfb, district) || "")),
+        heat: String(lookup(block.heat, district) || ""),
+        asthma: String(lookup(block.asthma, district) || ""),
+      };
+    });
+  }
+  return days;
+}
+
+// { district, source, published, stale, ageMin, today: {date, rating, tfb}, tomorrow, days,
+//   heat, asthma }, { district, unavailable: true } when no source has data, or null
+function fireInfo(cfa, conditions, feedUpdated, cfg) {
+  const district = pickFireDistrict(cfg);
+  if (!district) return null;
+  const today = melbDate(new Date());
+  const hasRating = (byDistrict) => Object.values(byDistrict).some((days) => days.some((d) => d.rating !== "UNKNOWN"));
+  let vic = null;
+  try { if (conditions && typeof conditions === "object") vic = parseVicConditions(conditions, feedUpdated); } catch (e) { vic = null; }
+
+  let src = null;
+  // 1. CFA combined feed
+  if (cfa && cfa.combined) {
+    try {
+      const rss = parseCfaRss(b64Text(cfa.combined), FIRE_DISTRICTS);
+      if (hasRating(rss.days)) src = { source: "cfa", published: rss.pubDate, days: rss.days[district] };
+    } catch (e) { src = null; }
+  }
+  // 2. VicEmergency conditions
+  if (!src && vic && hasRating(vic)) src = { source: "vicemergency", published: feedUpdated, days: vic[district] };
+  // 3. CFA district feed
+  const own = cfa && cfa.districts && cfa.districts[cfaFeedSlug(district)];
+  if (!src && own) {
+    try {
+      const rss = parseCfaRss(b64Text(own), [district]);
+      src = { source: "cfa-district", published: rss.pubDate, days: rss.days[district] };
+    } catch (e) { src = null; }
+  }
+  if (!src) return { district, unavailable: true };
+
+  const slots = alignDays(src.days, today).map((d, i) => d && { date: plusDays(today, i), rating: d.rating, tfb: !!d.tfb });
+  const health = vic ? alignDays(vic[district], today)[0] : null;
+  const heat = health ? health.heat : "";
+  const asthma = health ? health.asthma : "";
+  const published = parseTime(src.published);
+  const ageMin = published ? (Date.now() - published) / 60000 : 0;   // no publish time: just fetched
   return {
     district,
-    today: days[0],
-    tomorrow: day(byDate(tomorrow), tomorrow),
-    days: days.filter(Boolean),
+    source: src.source,
+    published,
+    ageMin,
+    stale: ageMin > FIRE_STALE_MIN,
+    today: slots[0],
+    tomorrow: slots[1],
+    days: slots.filter(Boolean),
     // Shown only when they matter (keep the widget quiet otherwise)
     heat: heat && !/not declared|none/i.test(heat) ? heat : "",
     asthma: /moderate|high/i.test(asthma) ? asthma : "",
@@ -830,8 +1068,8 @@ function cfaFdrUrl(district) {
   return slug ? `${CFA_FDR_URL}/${slug}-fire-district` : CFA_FDR_URL;
 }
 
-function dayLabel(date, i) {
-  if (i === 0) return "Today";
+function dayLabel(date) {
+  if (date === melbDate(new Date())) return "Today";
   const d = new Date(date + "T12:00:00");
   return d.toLocaleDateString("en-AU", { weekday: "short" });
 }
@@ -1512,6 +1750,7 @@ export const render = ({ output }) => {
   let quakeData = null;
   let alertedBefore = null;
   let nemData = null;
+  let cfaData = null;
   try {
     const envelope = JSON.parse(output);
     if (envelope.config) cfg = { ...DEFAULTS, ...envelope.config };
@@ -1519,6 +1758,7 @@ export const render = ({ output }) => {
     quakeData = envelope.quakes || null;
     alertedBefore = envelope.alerted || null;
     nemData = envelope.nem || null;
+    cfaData = envelope.cfa || null;
   } catch (e) {
     // Fallback: treat entire output as feed (first run before config exists)
     try { feedData = JSON.parse(output); } catch (e2) { feedData = { error: true }; }
@@ -1533,7 +1773,7 @@ export const render = ({ output }) => {
   const hhmm = (d) => d.toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" });
   const updated = hhmm(now);
   const radio = pickRadio(cfg);
-  const fire = error ? null : fireInfo(conditions, cfg);
+  const fire = error ? null : fireInfo(cfaData, conditions, feedUpdated, cfg);
   for (const inc of incidents) inc.cfaRadio = cfaRadio(inc);
   const insideWarnings = incidents.filter((i) => i.homeInside);
 
@@ -1543,12 +1783,16 @@ export const render = ({ output }) => {
   const feedStale = feedAgeMin !== null && feedAgeMin > 30;
   const quakeFeedDown = cfg.SHOW_EARTHQUAKES && !error && !(quakeData && Array.isArray(quakeData.features));
   const fireDown = !!(fire && fire.unavailable);
+  const fireBackup = !!(fire && !fire.unavailable && fire.source !== "cfa");
+  const fireStale = !!(fire && !fire.unavailable && fire.stale && fire.source !== "vicemergency");
   const coal = parseCoal(nemData, now);
   const healthNotes = [
-    feedSource !== "geojson" && !error ? `VicEmergency backup feed (${feedSource}) in use \u2014 no warning areas or fire danger` : null,
+    feedSource !== "geojson" && !error ? `VicEmergency backup feed (${feedSource}) in use \u2014 no warning areas, heat or asthma alerts` : null,
     feedStale ? `VicEmergency data is ${Math.round(feedAgeMin)} min old` : null,
     quakeFeedDown ? "Earthquake feed unavailable" : null,
-    fireDown && feedSource === "geojson" ? "Fire danger rating unavailable" : null,
+    fireDown ? "Fire danger rating unavailable" : null,
+    fireBackup ? `Fire danger backup feed (${FIRE_SOURCE_LABEL[fire.source]}) in use` : null,
+    fireStale ? `Fire danger data is ${Math.round(fire.ageMin)} min old` : null,
     !coal ? "AEMO generator data unavailable" : (coal.stale ? `AEMO generator data is from ${hhmm(coal.time)}` : null),
   ].filter(Boolean);
   const feedDotColour = error ? "#FF6B6B" : (feedSource !== "geojson" || feedStale ? "#FFC107" : "#4CAF50");
@@ -1854,7 +2098,9 @@ export const render = ({ output }) => {
                 ? "No active incidents"
                 : `${incidents.length} active incident${incidents.length !== 1 ? "s" : ""}`}
               <span className="ve-feed-dot" style={{ background: feedDotColour }}
-                    title={[`VicEmergency feed: ${feedSource}${feedTime ? ", published " + hhmm(feedTime) : ""}`, ...healthNotes].join("\n")}></span>
+                    title={[`VicEmergency feed: ${feedSource}${feedTime ? ", published " + hhmm(feedTime) : ""}`,
+                      ...(fire && !fire.unavailable ? [`Fire danger: ${FIRE_SOURCE_LABEL[fire.source]}${fire.published ? ", published " + hhmm(fire.published) : ""}`] : []),
+                      ...healthNotes].join("\n")}></span>
             </span>
           </div>
           <div className="ve-header-actions">
@@ -1896,12 +2142,12 @@ export const render = ({ output }) => {
             )}
             {!fire.unavailable && fire.days.some((d) => FDR_STYLE[d.rating] || d.tfb) && (
               <span className="ve-fire-days">
-                {fire.days.map((day, i) => {
+                {fire.days.map((day) => {
                   const st = FDR_STYLE[day.rating];
                   return (
-                    <span key={day.date} className="ve-fire-day" title={`${dayLabel(day.date, i)} ${day.date}: ${st ? st.label : "No rating"}${day.tfb ? " \u2014 Total Fire Ban" : ""}`}>
+                    <span key={day.date} className="ve-fire-day" title={`${dayLabel(day.date)} ${day.date}: ${st ? st.label : "No rating"}${day.tfb ? " \u2014 Total Fire Ban" : ""}`}>
                       <span className={st ? "ve-fdr" : "ve-fdr ve-fdr-none"} style={st ? { background: st.colour, color: st.text } : undefined}>
-                        {dayLabel(day.date, i)} {st ? st.label.charAt(0) : "\u2013"}
+                        {dayLabel(day.date)} {st ? st.label.charAt(0) : "\u2013"}
                       </span>
                       {day.tfb && <span className="ve-tfb">TFB</span>}
                     </span>
