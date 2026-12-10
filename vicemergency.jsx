@@ -10,7 +10,7 @@
  *   3. Edit HOME_LAT / HOME_LON below to your location
  *   4. Optionally adjust RADIUS_KM and WIDGET_POSITION
  *
- * @version 1.11.0
+ * @version 1.11.1
  * @see https://github.com/customwebsite/vicemergency-ha
  */
 
@@ -175,7 +175,7 @@ import { run } from "uebersicht";
 // ▸ UPDATE FROM GITHUB — settings panel "Update from GitHub" link
 // ─────────────────────────────────────────────────────────────
 
-const WIDGET_VERSION = "1.11.0"; // keep in step with @version above
+const WIDGET_VERSION = "1.11.1"; // keep in step with @version above
 const GITHUB_REPO = "customwebsite/ubersicht-vicemergency-widget";
 const RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 
@@ -2671,8 +2671,9 @@ export const render = ({ output }) => {
           <label>Exclude burn areas</label>
           <input id="ve-cfg-burn" type="checkbox" defaultChecked={cfg.EXCLUDE_BURN_AREA} />
 
-          <label>Hide when clear</label>
-          <input id="ve-cfg-hide" type="checkbox" defaultChecked={cfg.HIDE_WHEN_CLEAR} />
+          <label title="The whole widget disappears when there are no incidents and comes back by itself when one appears">Invisible when all clear</label>
+          <input id="ve-cfg-hide" type="checkbox" defaultChecked={cfg.HIDE_WHEN_CLEAR}
+                 title="The whole widget disappears when there are no incidents and comes back by itself when one appears" />
 
           <label>Show earthquakes</label>
           <input id="ve-cfg-quakes" type="checkbox" defaultChecked={cfg.SHOW_EARTHQUAKES} />

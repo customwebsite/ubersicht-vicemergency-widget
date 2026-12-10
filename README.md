@@ -95,7 +95,7 @@ All settings are accessible via the ⚙️ gear icon or the config file at `~/.v
 | `MAP_HEIGHT` | `260` | Map height in pixels |
 | `MAP_ZOOM` | `10` | Default zoom level |
 | `MAP_THEME` | `"light"` | `"light"` (Esri Light Gray) or `"dark"` (Esri Dark Gray) |
-| `HIDE_WHEN_CLEAR` | `false` | `true` hides the widget entirely when no incidents |
+| `HIDE_WHEN_CLEAR` | `false` | **Invisible when all clear** in ⚙️ Settings. `true` makes the whole widget disappear when there are no incidents; it comes back by itself when one appears. `false` shows a compact "All clear" banner instead |
 | `SHOW_EARTHQUAKES` | `true` | Include recent earthquakes from Geoscience Australia |
 | `QUAKE_MIN_MAG` | `2.0` | Smallest earthquake magnitude to show |
 | `ABC_STATION` | `"auto"` | ABC emergency radio station in the footer: `"auto"` picks it from your location, or one of `melbourne`, `ballarat`, `centralvic`, `gippsland`, `goulburnmurray`, `milduraswanhill`, `shepparton`, `southwestvic`, `wimmera` |
