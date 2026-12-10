@@ -10,7 +10,7 @@
  *   3. Edit HOME_LAT / HOME_LON below to your location
  *   4. Optionally adjust RADIUS_KM and WIDGET_POSITION
  *
- * @version 1.10.0
+ * @version 1.11.0
  * @see https://github.com/customwebsite/vicemergency-ha
  */
 
@@ -138,6 +138,32 @@ export const command = `
   echo ',"outage":'; if [ -s "$NC/outage.json" ]; then cat "$NC/outage.json"; else echo 'null'; fi;
   echo ',"notices":['; grep '.' "$NC/notices.jsonl" 2>/dev/null | paste -sd, - ; echo ']';
   echo '}';
+  echo ',"roads":';
+  RK=$(sed -n 's/.*"ROADS_KEY"[^"]*"\\([^"]*\\)".*/\\1/p' ${CONFIG_PATH} 2>/dev/null | head -1);
+  if [ -n "$RK" ]; then
+    RC="$HOME/.vicemergency-roads.json";
+    if [ ! -f "$RC.ts" ] || [ -n "$(find "$RC.ts" -mmin +4 2>/dev/null)" ]; then
+      touch "$RC.ts";
+      H=$(curl -s --compressed --max-time 15 -o "$RC.tmp" -w '%{http_code}' -H "KeyId: $RK" "https://api.opendata.transport.vic.gov.au/api/opendata/roads/disruptions/unplanned/v3?page=1&limit=500" 2>/dev/null);
+      if [ "$H" = "200" ] && grep -q '"features"' "$RC.tmp" 2>/dev/null; then mv "$RC.tmp" "$RC"; rm -f "$RC.err"; else rm -f "$RC.tmp"; echo "$H" > "$RC.err"; fi;
+    fi;
+    printf '{"error":"%s","data":' "$(cat "$RC.err" 2>/dev/null)";
+    if [ -n "$(find "$RC" -mmin -30 2>/dev/null)" ] && grep -q '"features"' "$RC" 2>/dev/null; then cat "$RC"; else printf 'null'; fi;
+    echo '}';
+  else echo 'null'; fi;
+  echo ',"air":';
+  EK=$(sed -n 's/.*"EPA_KEY"[^"]*"\\([^"]*\\)".*/\\1/p' ${CONFIG_PATH} 2>/dev/null | head -1);
+  if [ -n "$EK" ]; then
+    AC="$HOME/.vicemergency-air.json";
+    if [ ! -f "$AC.ts" ] || [ -n "$(find "$AC.ts" -mmin +14 2>/dev/null)" ]; then
+      touch "$AC.ts";
+      H=$(curl -s --compressed --max-time 15 -o "$AC.tmp" -w '%{http_code}' -H "X-API-Key: $EK" "https://gateway.api.epa.vic.gov.au/environmentMonitoring/v1/sites?environmentalSegment=air" 2>/dev/null);
+      if [ "$H" = "200" ] && grep -q '"records"' "$AC.tmp" 2>/dev/null; then mv "$AC.tmp" "$AC"; rm -f "$AC.err"; else rm -f "$AC.tmp"; echo "$H" > "$AC.err"; fi;
+    fi;
+    printf '{"error":"%s","data":' "$(cat "$AC.err" 2>/dev/null)";
+    if [ -n "$(find "$AC" -mmin -30 2>/dev/null)" ] && grep -q '"records"' "$AC" 2>/dev/null; then cat "$AC"; else printf 'null'; fi;
+    echo '}';
+  else echo 'null'; fi;
   echo ',"alerted":';
   cat ${ALERT_STATE_PATH} 2>/dev/null || echo 'null';
   echo '}'
@@ -149,7 +175,7 @@ import { run } from "uebersicht";
 // ▸ UPDATE FROM GITHUB — settings panel "Update from GitHub" link
 // ─────────────────────────────────────────────────────────────
 
-const WIDGET_VERSION = "1.10.0"; // keep in step with @version above
+const WIDGET_VERSION = "1.11.0"; // keep in step with @version above
 const GITHUB_REPO = "customwebsite/ubersicht-vicemergency-widget";
 const RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 
@@ -216,6 +242,8 @@ let _settingsOpen = false;
 let _groupFilter = null;    // category chip filter (group key) — survives refreshes until cleared
 let _alertedSession = {};   // alerts already sent this session (backs up the state file)
 let _coalOpen = false;      // Vic coal generator panel open
+let _mapOpened = false;     // map opened by clicking an incident or category while the map setting keeps it hidden
+let _openReports = {};      // grouped incidents whose separate reports are shown (by group id)
 
 // ─────────────────────────────────────────────────────────────
 // ▸ DATA LAYER — ported from vicemergency-ha parser
@@ -349,6 +377,60 @@ function centroid(ring) {
   let sLat = 0, sLon = 0;
   for (const p of ring) { sLon += p[0]; sLat += p[1]; }
   return { lat: sLat / n, lon: sLon / n };
+}
+
+// Reports that are most likely one incident: same type, within GROUP_KM of each
+// other, reported within GROUP_MIN minutes of each other, none finished.
+// Warnings, earthquakes and finished incidents are never grouped. The group keeps
+// every original report (inc.reports) so nothing is lost; the list can open them.
+const GROUP_KM = 3;
+const GROUP_MIN = 30;
+const STATE_RANK = { active: 2, controlled: 1, finished: 0 };
+
+function groupable(inc) {
+  return inc.feedType === "incident" && !inc.homeInside && !String(inc.id).startsWith("ga-")
+    && statusClass(inc.status) !== "finished" && isFinite(inc.lat) && isFinite(inc.lon);
+}
+
+function sameIncident(a, b) {
+  if ((a.eventType || a.category1) !== (b.eventType || b.category1)) return false;
+  const ta = new Date(a.issued), tb = new Date(b.issued);
+  if (isNaN(ta) || isNaN(tb) || Math.abs(ta - tb) > GROUP_MIN * 60000) return false;
+  return haversine(a.lat, a.lon, b.lat, b.lon) <= GROUP_KM;
+}
+
+function groupReports(incidents) {
+  const out = [];
+  const used = new Set();
+  incidents.forEach((a, i) => {
+    if (used.has(i)) return;
+    used.add(i);
+    const members = [a];
+    if (groupable(a)) {
+      for (let j = i + 1; j < incidents.length; j++) {
+        const b = incidents[j];
+        if (used.has(j) || !groupable(b)) continue;
+        if (members.some((m) => sameIncident(m, b))) { members.push(b); used.add(j); }
+      }
+    }
+    if (members.length === 1) { out.push(a); return; }
+    // incidents are sorted nearest first, so members[0] is the nearest report
+    const nearest = members[0];
+    const place = members.map((m) => m.location || "").sort((x, y) => y.length - x.length)[0];
+    const earliest = members.map((m) => m.issued).sort((x, y) => new Date(x) - new Date(y))[0];
+    const worst = members.slice().sort((x, y) => STATE_RANK[statusClass(y.status)] - STATE_RANK[statusClass(x.status)])[0];
+    out.push({
+      ...nearest,
+      id: "grp-" + members.map((m) => m.id).sort().join("+"),
+      location: place || nearest.location,
+      issued: earliest,
+      status: worst.status,
+      resources: members.reduce((n, m) => n + (m.resources || 0), 0),
+      link: members.map((m) => m.link).find(Boolean) || null,
+      reports: members,
+    });
+  });
+  return out;
 }
 
 function haversine(lat1, lon1, lat2, lon2) {
@@ -596,6 +678,82 @@ function parseQuakes(data, cfg) {
     });
   }
   return quakes;
+}
+
+// ─────────────────────────────────────────────────────────────
+// ▸ OPTIONAL FEEDS — used only when the person has entered their own free key in Settings.
+//   No key: the shell prints null and nothing here shows. Road disruptions come from the
+//   Department of Transport and Planning (Transport Victoria Open Data Portal), air quality
+//   from EPA Victoria's Environment Monitoring API.
+// ─────────────────────────────────────────────────────────────
+const ROADS_SIGNUP = "https://opendata-signup.transport.vic.gov.au/";
+const EPA_SIGNUP = "https://portal.api.epa.vic.gov.au/";
+const AIRWATCH_URL = "https://www.epa.vic.gov.au/check-air-and-water-quality";
+
+function parseRoads(env, cfg) {
+  const data = env && env.data;
+  const feats = (data && data.data && data.data.features) || (data && data.features) || [];
+  const out = [];
+  for (const f of feats) {
+    const p = (f && f.properties) || {};
+    if (/inactive/i.test(p.eventLocationStatus || "")) continue;
+    const g = f.geometry || {};
+    const line = g.type === "LineString" && Array.isArray(g.coordinates) && g.coordinates.length ? g.coordinates[Math.floor(g.coordinates.length / 2)] : null;
+    const coords = line ? { lat: line[1], lon: line[0] } : extractCoords(g);
+    if (!coords || !isFinite(coords.lat) || !isFinite(coords.lon)) continue;
+    const dist = haversine(cfg.HOME_LAT, cfg.HOME_LON, coords.lat, coords.lon);
+    if (dist > cfg.RADIUS_KM) continue;
+    const ref = p.reference || {};
+    const kind = [p.eventType, p.eventSubType].filter(Boolean).join(" ");
+    const crash = /crash|collision|accident|incident/i.test(kind);
+    const road = p.closedRoadName || p.declaredRoadName || ref.localRoadName || "";
+    const town = ref.startIntersectionLocality || ref.endIntersectionLocality || "";
+    const access = [p.roadAccessType, p.numberLanesImpacted ? `${p.numberLanesImpacted} lane${p.numberLanesImpacted === "1" ? "" : "s"} affected` : ""].filter(Boolean).join(" \u00b7 ");
+    out.push({
+      id: `dtp-${p.id || p.impactId || p.eventId}`,
+      title: road,
+      category1: crash ? "Accident / Rescue" : (p.eventSubType || p.eventType || "Road disruption"),
+      category2: "",
+      eventType: null,
+      feedType: "incident",
+      status: p.eventLocationStatus === "Reopened" ? "Reopened" : (p.status || p.eventLocationStatus || ""),
+      issued: p.created || p.lastUpdated || "",
+      location: [road, town].filter(Boolean).join(", "),
+      sourceOrg: "DTP",
+      resources: 0,
+      group: "transport",
+      warningLevel: null,
+      distance: Math.round(dist * 10) / 10,
+      bearing: compassBearing(cfg.HOME_LAT, cfg.HOME_LON, coords.lat, coords.lon),
+      lat: coords.lat,
+      lon: coords.lon,
+      advice: [access, htmlToText(p.description || "")].filter(Boolean).join(" \u2014 ").slice(0, 300),
+      link: p.weblinkURL && /^https?:/.test(p.weblinkURL) ? p.weblinkURL : null,
+    });
+  }
+  return out;
+}
+
+const AIR_COLOURS = { "good": "#4CAF50", "fair": "#FFC107", "moderate": "#FFC107", "poor": "#FF9800", "very poor": "#E53935", "extremely poor": "#7B1FA2" };
+
+// Nearest EPA air monitoring site (within 60 km) that has a current rating
+function parseAir(env, cfg) {
+  const recs = env && env.data && Array.isArray(env.data.records) ? env.data.records : [];
+  let best = null;
+  for (const r of recs) {
+    const c = (r.geometry && r.geometry.coordinates) || [];
+    let lat = parseFloat(c[0]), lon = parseFloat(c[1]);
+    if (lat > 0) { const t = lat; lat = lon; lon = t; }          // accept [lon, lat] as well as [lat, lon]
+    if (!isFinite(lat) || !isFinite(lon)) continue;
+    const advices = (r.siteHealthAdvices || []).filter((a) => a && a.healthAdvice);
+    if (!advices.length) continue;
+    const pick = advices.find((a) => /PM2\.?5/i.test(a.healthParameter || "")) || advices[0];
+    const dist = haversine(cfg.HOME_LAT, cfg.HOME_LON, lat, lon);
+    if (dist > 60) continue;
+    if (!best || dist < best.dist) best = { site: r.siteName || "", rating: pick.healthAdvice, param: pick.healthParameter || "", value: pick.averageValue, unit: pick.unit || "", dist: Math.round(dist) };
+  }
+  if (best) best.colour = AIR_COLOURS[String(best.rating).toLowerCase()] || "#90A4AE";
+  return best;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1253,6 +1411,7 @@ function cfaDistrictAt(lat, lon) {
 // Responsible agency, shown only on hover
 const AGENCIES = [
   [/CFA/i, "CFA (Country Fire Authority)"],
+  [/^DTP$/, "Department of Transport and Planning"],
   [/DEECA|DELWP|FFMV/i, "Forest Fire Management Victoria (DEECA)"],
   [/SES/i, "VICSES (State Emergency Service)"],
   [/FRV|MFB/i, "FRV (Fire Rescue Victoria)"],
@@ -1357,13 +1516,14 @@ function buildMapHtml(incidents, cfg, coal) {
   const markers = incidents.map((inc) => {
     const colour = FEEDTYPE_COLOURS[inc.feedType] || GROUP_COLOURS[inc.group] || GROUP_COLOURS.other;
     const label = inc.eventType || inc.category1 || inc.title || "Incident";
-    const detail = inc.location || "";
+    const detail = (inc.location || "") + (inc.reports ? ` \u00b7 ${inc.reports.length} reports` : "");
     const dist = inc.distance;
     return { lat: inc.lat, lon: inc.lon, colour, label, detail, dist, feedType: inc.feedType, resources: inc.resources, group: inc.group,
              polygons: inc.polygons || [], action: inc.action || "", inside: !!inc.homeInside,
              level: inc.warningLevel || "", state: inc.warningLevel ? "" : statusClass(inc.status),
              when: inc.issued ? `${inc.warningLevel ? "Issued" : "Updated"} ${whenText(inc.issued)}` : "",
              agency: agencyName(inc.sourceOrg),
+             agencies: [...new Set((inc.reports || [inc]).map((r) => agencyName(r.sourceOrg)).filter(Boolean))].join(", "),
              radio: inc.cfaRadio ? { label: `CFA District ${inc.cfaRadio.district} radio`, url: inc.cfaRadio.url } : null };
   });
 
@@ -1534,7 +1694,7 @@ function buildMapHtml(incidents, cfg, coal) {
   // Incident markers — store references for panTo
   var markerRefs = [];
   d.markers.forEach(function(m, idx) {
-    var cm = L.marker([m.lat, m.lon], { icon: symbol(m), title: m.agency || "", riseOnHover: true, zIndexOffset: m.level ? 1000 : 0 }).addTo(map).bindPopup(
+    var cm = L.marker([m.lat, m.lon], { icon: symbol(m), title: m.agencies || m.agency || "", riseOnHover: true, zIndexOffset: m.level ? 1000 : 0 }).addTo(map).bindPopup(
       '<div class="ve-popup">' +
         '<div class="ve-popup-title" style="color:' + m.colour + '">' + esc(m.label) + '</div>' +
         (m.detail ? '<div class="ve-popup-detail">' + esc(m.detail) + '</div>' : '') +
@@ -1613,7 +1773,11 @@ function buildMapHtml(incidents, cfg, coal) {
   var pickerMarker = null;
 
   window.addEventListener('message', function(e) {
+    if (e.data && e.data.type === 'shown') {
+      map.invalidateSize();
+    }
     if (e.data && e.data.type === 'panTo') {
+      map.invalidateSize();
       map.setView([e.data.lat, e.data.lon], 13, { animate: true });
       if (typeof e.data.idx === 'number' && markerRefs[e.data.idx]) {
         markerRefs[e.data.idx].openPopup();
@@ -1624,6 +1788,7 @@ function buildMapHtml(incidents, cfg, coal) {
       fitVisible();
     }
     if (e.data && e.data.type === 'filter') {
+      map.invalidateSize();
       applyFilter(e.data.group, true);
     }
     if (e.data && e.data.type === 'coal') {
@@ -1812,6 +1977,8 @@ export const render = ({ output }) => {
   let alertedBefore = null;
   let nemData = null;
   let cfaData = null;
+  let roadsEnv = null;
+  let airEnv = null;
   try {
     const envelope = JSON.parse(output);
     if (envelope.config) cfg = { ...DEFAULTS, ...envelope.config };
@@ -1820,6 +1987,8 @@ export const render = ({ output }) => {
     alertedBefore = envelope.alerted || null;
     nemData = envelope.nem || null;
     cfaData = envelope.cfa || null;
+    roadsEnv = envelope.roads || null;
+    airEnv = envelope.air || null;
   } catch (e) {
     // Fallback: treat entire output as feed (first run before config exists)
     try { feedData = JSON.parse(output); } catch (e2) { feedData = { error: true }; }
@@ -1828,6 +1997,7 @@ export const render = ({ output }) => {
   const { error, incidents, feedSource, feedUpdated, conditions } = parseFeed(feedData, cfg);
   if (!error) {
     incidents.push(...parseQuakes(quakeData, cfg));
+    incidents.push(...parseRoads(roadsEnv, cfg));
     incidents.sort((a, b) => (b.homeInside ? 1 : 0) - (a.homeInside ? 1 : 0) || a.distance - b.distance);
   }
   const now = new Date();
@@ -1836,6 +2006,8 @@ export const render = ({ output }) => {
   const radio = pickRadio(cfg);
   const fire = error ? null : fireInfo(cfaData, conditions, feedUpdated, cfg);
   for (const inc of incidents) inc.cfaRadio = cfaRadio(inc);
+  // One row (and one map dot) per incident; the separate reports stay inside it
+  const listed = groupReports(incidents);
   const insideWarnings = incidents.filter((i) => i.homeInside);
 
   // Feed health: when VicEmergency last published, and which feeds failed
@@ -1847,6 +2019,7 @@ export const render = ({ output }) => {
   const fireBackup = !!(fire && !fire.unavailable && fire.source !== "cfa");
   const fireStale = !!(fire && !fire.unavailable && fire.stale && fire.source !== "vicemergency");
   const coal = parseCoal(nemData, now);
+  const air = parseAir(airEnv, cfg);
   const healthNotes = [
     feedSource !== "geojson" && !error ? `VicEmergency backup feed (${feedSource}) in use \u2014 no warning areas, heat or asthma alerts` : null,
     feedStale ? `VicEmergency data is ${Math.round(feedAgeMin)} min old` : null,
@@ -1855,6 +2028,8 @@ export const render = ({ output }) => {
     fireBackup ? `Fire danger backup feed (${FIRE_SOURCE_LABEL[fire.source]}) in use` : null,
     fireStale ? `Fire danger data is ${Math.round(fire.ageMin)} min old` : null,
     !coal ? "AEMO generator data unavailable" : (coal.stale ? `AEMO generator data is from ${hhmm(coal.time)}` : null),
+    roadsEnv && roadsEnv.error ? `Road disruptions feed not answering (${roadsEnv.error === "401" || roadsEnv.error === "403" ? "key not accepted" : "HTTP " + roadsEnv.error})` : null,
+    airEnv && airEnv.error ? `EPA air quality feed not answering (${airEnv.error === "401" || airEnv.error === "403" ? "key not accepted" : "HTTP " + airEnv.error})` : null,
   ].filter(Boolean);
   const feedDotColour = error ? "#FF6B6B" : (feedSource !== "geojson" || feedStale ? "#FFC107" : "#4CAF50");
 
@@ -1867,7 +2042,7 @@ export const render = ({ output }) => {
   // Compute group counts
   const groupCounts = {};
   for (const key of Object.keys(GROUP_META)) groupCounts[key] = 0;
-  for (const inc of incidents) {
+  for (const inc of listed) {
     if (groupCounts[inc.group] !== undefined) groupCounts[inc.group]++;
   }
 
@@ -1884,18 +2059,30 @@ export const render = ({ output }) => {
   const badge = WARNING_BADGE[badgeKey] || WARNING_BADGE.none;
 
   // Nearest
-  const nearest = incidents.length > 0 ? incidents[0] : null;
+  const nearest = listed.length > 0 ? listed[0] : null;
 
   // Shown incidents
   // A filter on a group that no longer has incidents is dropped
-  if (_groupFilter && !incidents.some((i) => i.group === _groupFilter)) _groupFilter = null;
-  const shown = incidents;   // every incident is listed; the list scrolls
+  if (_groupFilter && !listed.some((i) => i.group === _groupFilter)) _groupFilter = null;
+  const shown = listed;   // every incident is listed; the list scrolls
 
   // Map HTML
   const showMap = cfg.SHOW_MAP === "auto" ? incidents.length > 0 : !!cfg.SHOW_MAP;
+  if (incidents.length === 0) _mapOpened = false;   // all clear: a map opened by a click rolls up again
 
   // Pan map to a specific incident, or reset if clicking the same one again
+  // Show the map if the map setting has it hidden (not while collapsed or in settings)
+  const openMap = (widget) => {
+    const box = widget && widget.querySelector('.ve-map-container');
+    if (!box || _collapsed || _settingsOpen || box.style.display !== 'none') return;
+    _mapOpened = true;
+    box.style.display = 'block';
+    const f = box.querySelector('.ve-map-iframe');
+    if (f && f.contentWindow) f.contentWindow.postMessage({ type: 'shown' }, '*');
+  };
+
   const panToIncident = (lat, lon, idx) => {
+    openMap(document.querySelector('.ve-widget'));
     const iframe = document.querySelector('.ve-map-iframe');
     if (!iframe || !iframe.contentWindow) return;
 
@@ -1917,7 +2104,7 @@ export const render = ({ output }) => {
       el.classList.toggle('ve-chip-selected', !!_groupFilter && el.dataset.group === _groupFilter);
       el.classList.toggle('ve-chip-dimmed', !!_groupFilter && el.dataset.group !== _groupFilter);
     });
-    widget.querySelectorAll('.ve-incident').forEach((el) => {
+    widget.querySelectorAll('.ve-incident, .ve-incident-wrap').forEach((el) => {
       el.classList.toggle('ve-filtered-out', !!_groupFilter && el.dataset.group !== _groupFilter);
     });
     const bar = widget.querySelector('.ve-filter-bar');
@@ -1934,10 +2121,23 @@ export const render = ({ output }) => {
   const setGroupFilter = (e, group) => {
     e.stopPropagation();
     _groupFilter = group;
+    if (group) openMap(e.target.closest('.ve-widget'));
     applyGroupFilter(e.target.closest('.ve-widget'));
   };
 
   const clickChip = (e, group) => setGroupFilter(e, _groupFilter === group ? null : group);
+
+  // Show or hide the separate reports inside a grouped incident
+  const toggleReports = (e, id) => {
+    e.stopPropagation();
+    _openReports[id] = !_openReports[id];
+    const row = e.target.closest('.ve-incident-wrap');
+    if (!row) return;
+    const box = row.querySelector('.ve-reports');
+    if (box) box.classList.toggle('ve-reports-open', !!_openReports[id]);
+    const arrow = row.querySelector('.ve-reports-arrow');
+    if (arrow) arrow.textContent = _openReports[id] ? "\u25BE" : "\u25B8";
+  };
 
   // Clicks on empty parts of the widget clear the filter; rows, map, links and controls keep it
   const clickWidget = (e) => {
@@ -1955,7 +2155,7 @@ export const render = ({ output }) => {
     const chip = widget && widget.querySelector('.ve-coal-chip');
     if (chip) chip.classList.toggle('ve-chip-selected', _coalOpen);
     const mapContainer = widget && widget.querySelector('.ve-map-container');
-    if (mapContainer && !_collapsed && !_settingsOpen) mapContainer.style.display = (_coalOpen || showMap) ? 'block' : 'none';
+    if (mapContainer && !_collapsed && !_settingsOpen) mapContainer.style.display = (_coalOpen || showMap || _mapOpened) ? 'block' : 'none';
     const iframe = widget && widget.querySelector('.ve-map-iframe');
     if (iframe && iframe.contentWindow) iframe.contentWindow.postMessage({ type: 'coal', show: _coalOpen }, '*');
     _lastClickedIdx = null;
@@ -2094,10 +2294,12 @@ export const render = ({ output }) => {
       ALERTS: chk('alerts'),
       ALERT_LEVEL: val('alertlevel') || DEFAULTS.ALERT_LEVEL,
       ALERT_SOUND: chk('alertsound'),
+      ROADS_KEY: (val('roadskey') || "").trim(),
+      EPA_KEY: (val('epakey') || "").trim(),
     };
 
     const json = JSON.stringify(newCfg, null, 2);
-    run(`cat > ~/.vicemergency-config.json << 'VICEOF'\n${json}\nVICEOF`).then(() => {
+    run(`cat > ~/.vicemergency-config.json << 'VICEOF'\n${json}\nVICEOF\nrm -f ~/.vicemergency-roads.json.ts ~/.vicemergency-air.json.ts`).then(() => {
       _settingsOpen = false;
       const panel = widget.querySelector('.ve-settings');
       if (panel) panel.style.display = 'none';
@@ -2157,7 +2359,7 @@ export const render = ({ output }) => {
             <span className="ve-count">
               {incidents.length === 0
                 ? "No active incidents"
-                : `${incidents.length} active incident${incidents.length !== 1 ? "s" : ""}`}
+                : `${listed.length} active incident${listed.length !== 1 ? "s" : ""}`}
               <span className="ve-feed-dot" style={{ background: feedDotColour }}
                     title={[`VicEmergency feed: ${feedSource}${feedTime ? ", published " + hhmm(feedTime) : ""}`,
                       ...(fire && !fire.unavailable ? [`Fire danger: ${FIRE_SOURCE_LABEL[fire.source]}${fire.published ? ", published " + hhmm(fire.published) : ""}`] : []),
@@ -2218,6 +2420,13 @@ export const render = ({ output }) => {
             )}
             {!fire.unavailable && fire.heat && (
               <span className="ve-health-alert ve-heat" title="Heat Health Alert for this district">{"\uD83C\uDF21\uFE0F"} {fire.heat}</span>
+            )}
+            {air && (
+              <span className="ve-health-alert ve-air" style={{ color: air.colour, borderColor: air.colour }}
+                    title={`EPA air quality at ${air.site} (${air.dist} km)${air.param ? ` \u2014 ${air.param}` : ""}${air.value != null ? ` ${air.value} ${air.unit}` : ""} \u2014 click for EPA AirWatch`}
+                    onClick={(e) => { e.stopPropagation(); run(`open '${AIRWATCH_URL}'`); }}>
+                Air: {air.rating}
+              </span>
             )}
             {!fire.unavailable && fire.asthma && (
               <span className="ve-health-alert ve-asthma" title="Epidemic thunderstorm asthma forecast">Thunderstorm asthma: {fire.asthma}</span>
@@ -2330,12 +2539,21 @@ export const render = ({ output }) => {
           const openLink = (e) => { e.stopPropagation(); run(`open ${shq(inc.link)}`); };
 
           return (
-            <div key={inc.id} data-group={inc.group} title={agencyName(inc.sourceOrg)}
+            <div key={inc.id} className={`ve-incident-wrap ${_groupFilter && inc.group !== _groupFilter ? "ve-filtered-out" : ""}`} data-group={inc.group}>
+            <div data-group={inc.group} title={agencyName(inc.sourceOrg)}
                  className={`ve-incident ${inc.homeInside ? "ve-incident-inside" : ""} ${!inc.warningLevel && statusClass(inc.status) === "finished" ? "ve-incident-finished" : ""} ${_groupFilter && inc.group !== _groupFilter ? "ve-filtered-out" : ""}`}
                  onClick={() => panToIncident(inc.lat, inc.lon, idx)}>
               <div className="ve-dot" style={{ background: dot }} />
               <div className="ve-incident-body">
-                <div className="ve-incident-title">{displayTitle}</div>
+                <div className="ve-incident-title">
+                  {displayTitle}
+                  {inc.reports && (
+                    <span className="ve-reports-toggle" title="Reports that look like the same incident — click to see each one"
+                          onClick={(e) => toggleReports(e, inc.id)}>
+                      {" \u00b7 "}{inc.reports.length} reports <span className="ve-reports-arrow">{_openReports[inc.id] ? "\u25BE" : "\u25B8"}</span>
+                    </span>
+                  )}
+                </div>
                 <div className="ve-incident-meta">
                   <span style={{ color: gm.colour || "#999" }}>{displayCat}</span>
                   {displayStatus && <span className="ve-incident-status">{displayStatus}</span>}
@@ -2361,8 +2579,30 @@ export const render = ({ output }) => {
               <div className="ve-incident-right">
                 {inc.resources > 0 && <span className="ve-incident-resources">{"\uD83D\uDE92"} {inc.resources}</span>}
                 <span className="ve-incident-dist">{inc.homeInside ? "here" : `${inc.distance} km`}</span>
-                {inc.issued && <span className="ve-incident-time" title={inc.warningLevel ? "Issued" : "Last updated"}>{whenText(inc.issued)}</span>}
+                {inc.issued && <span className="ve-incident-time" title={inc.warningLevel ? "Issued" : (inc.reports ? "First report" : "Last updated")}>{whenText(inc.issued)}</span>}
               </div>
+            </div>
+            {inc.reports && (
+              <div className={`ve-reports ${_openReports[inc.id] ? "ve-reports-open" : ""}`}>
+                {inc.reports.map((r) => (
+                  <div key={r.id} className="ve-report" title={agencyName(r.sourceOrg)}
+                       onClick={(e) => { e.stopPropagation(); panToIncident(r.lat, r.lon, idx); }}>
+                    <div className="ve-report-body">
+                      <div className="ve-report-title">{r.location || r.title || "Report"}</div>
+                      <div className="ve-incident-meta">
+                        {r.status && <span className="ve-incident-status">{r.status}</span>}
+                        {r.link && <span className="ve-incident-link" onClick={(e) => { e.stopPropagation(); run(`open ${shq(r.link)}`); }}>More info {"\u2197"}</span>}
+                      </div>
+                    </div>
+                    <div className="ve-incident-right">
+                      {r.resources > 0 && <span className="ve-incident-resources">{"\uD83D\uDE92"} {r.resources}</span>}
+                      <span className="ve-incident-dist">{r.distance} km</span>
+                      {r.issued && <span className="ve-incident-time">{whenText(r.issued)}</span>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
             </div>
           );
         })}
@@ -2370,9 +2610,9 @@ export const render = ({ output }) => {
       </div>
 
       {/* Map — always in DOM, visibility managed by toggleSettings and inline style */}
-      <div className="ve-map-container" style={{ display: (showMap || _coalOpen) ? 'block' : 'none' }}>
+      <div className="ve-map-container" style={{ display: (showMap || _coalOpen || _mapOpened) ? 'block' : 'none' }}>
         <iframe
-          srcDoc={buildMapHtml(incidents, cfg, coal)}
+          srcDoc={buildMapHtml(listed, cfg, coal)}
           className="ve-map-iframe"
           style={{ height: `${cfg.MAP_HEIGHT}px`, background: cfg.MAP_THEME === "light" ? "#f2efe9" : "#1e1e20" }}
           sandbox="allow-scripts"
@@ -2467,6 +2707,12 @@ export const render = ({ output }) => {
 
           <label>Min quake magnitude</label>
           <input id="ve-cfg-quakemag" type="number" step="0.1" min="0" max="9" defaultValue={cfg.QUAKE_MIN_MAG} />
+
+          <label>Road disruptions key <span className="ve-key-link" onClick={(e) => { e.stopPropagation(); run(`open '${ROADS_SIGNUP}'`); }}>(get a free key {"\u2197"})</span></label>
+          <input id="ve-cfg-roadskey" type="password" placeholder="optional" defaultValue={cfg.ROADS_KEY || ""} />
+
+          <label>Air quality key <span className="ve-key-link" onClick={(e) => { e.stopPropagation(); run(`open '${EPA_SIGNUP}'`); }}>(get a free key {"\u2197"})</span></label>
+          <input id="ve-cfg-epakey" type="password" placeholder="optional" defaultValue={cfg.EPA_KEY || ""} />
         </div>
         </div>
       </div>
@@ -2493,7 +2739,7 @@ export const render = ({ output }) => {
         </div>
         <span className="ve-updated" title={`Widget refreshed ${updated}`}>
           {healthNotes.length > 0 && <span className="ve-health" title={healthNotes.join("\n")}>{"\u26A0\uFE0F"} </span>}
-          {feedTime ? `VicEmergency ${hhmm(feedTime)}` : `Updated ${updated}`}
+          {feedTime ? `Updated ${hhmm(feedTime)}` : `Updated ${updated}`}
         </span>
       </div>
     </div>
@@ -2689,7 +2935,7 @@ export const className = `
   .ve-chip-selected { background: rgba(255,255,255,0.14) !important; box-shadow: inset 0 0 0 1px currentColor; }
   .ve-chip-dimmed { opacity: 0.4; }
 
-  .ve-incident.ve-filtered-out { display: none !important; }
+  .ve-incident.ve-filtered-out, .ve-incident-wrap.ve-filtered-out { display: none !important; }
 
   .ve-filter-bar {
     justify-content: space-between;
@@ -2751,7 +2997,6 @@ export const className = `
     gap: 8px;
     padding: 8px 4px;
     margin: 0 -4px;
-    border-bottom: 1px solid rgba(255,255,255,0.05);
     cursor: pointer;
     border-radius: 6px;
     transition: background 0.15s;
@@ -2761,7 +3006,8 @@ export const className = `
     background: rgba(255,255,255,0.06);
   }
 
-  .ve-incident:last-child { border-bottom: none; }
+  .ve-incident-wrap { border-bottom: 1px solid rgba(255,255,255,0.05); }
+  .ve-incident-wrap:last-child { border-bottom: none; }
 
   .ve-dot {
     width: 8px;
@@ -2874,6 +3120,26 @@ export const className = `
     white-space: nowrap;
   }
 
+  .ve-reports-toggle {
+    font-weight: 400;
+    font-size: 11px;
+    color: #8E8E93;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .ve-reports-toggle:hover { color: #C7C7CC; }
+  .ve-reports { display: none; margin: -4px 0 6px 18px; border-left: 2px solid rgba(255,255,255,0.08); }
+  .ve-reports-open { display: block; }
+  .ve-report {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 0 4px 10px;
+    cursor: pointer;
+    font-size: 11px;
+  }
+  .ve-report-title { color: #C7C7CC; }
+
   .ve-incident-resources {
     font-size: 10px;
     color: #FB8C00;
@@ -2937,6 +3203,9 @@ export const className = `
     color: #FF4081;
     margin-bottom: 10px;
   }
+
+  .ve-key-link { color: #5E9EFF; cursor: pointer; font-size: 10px; }
+  .ve-air { cursor: pointer; }
 
   .ve-settings-grid {
     display: grid;
@@ -3059,6 +3328,9 @@ export const className = `
   .ve-updated {
     font-size: 10px;
     color: #48484A;
+    white-space: nowrap;
+    flex-shrink: 0;
+    margin-left: 8px;
   }
 
   .ve-footer-links {

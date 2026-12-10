@@ -1,8 +1,10 @@
 # VicEmergency Desktop Widget for Übersicht
 
-Victorian emergency incidents on your macOS desktop with live map, warning levels, and category breakdown.
+Victorian emergency incidents on your macOS desktop with live map, warning levels, fire danger and category breakdown.
 
-Fetches directly from the official [VicEmergency](https://emergency.vic.gov.au) GeoJSON feed, fire danger ratings from the [CFA](https://www.cfa.vic.gov.au) forecast feeds, plus recent earthquakes from [Geoscience Australia](https://earthquakes.ga.gov.au) — no Home Assistant or other server required.
+Fetches directly from the official [VicEmergency](https://emergency.vic.gov.au) GeoJSON feed, fire danger ratings from the [CFA](https://www.cfa.vic.gov.au) forecast feeds, recent earthquakes from [Geoscience Australia](https://earthquakes.ga.gov.au) and Victorian coal generator output from [AEMO](https://nemweb.com.au) — no Home Assistant or other server required.
+
+Works out of the box: every built-in feed is open public data, with no sign-up or key. Two extra feeds — **road disruptions** from the Department of Transport and Planning and **air quality** from EPA Victoria — can be switched on by entering your own free key in ⚙️ Settings. Without a key they stay off and nothing changes.
 
 ![screenshot](screenshot.png)
 
@@ -17,10 +19,13 @@ Fetches directly from the official [VicEmergency](https://emergency.vic.gov.au) 
 - **Heat health & thunderstorm asthma** — a Heat Health Alert or a moderate/high epidemic thunderstorm asthma forecast for your district appears next to the fire danger rating. Nothing is shown on ordinary days
 - **Issue times** — each warning shows when it was issued and each incident when it was last updated, so you can tell fresh news from old
 - **Map symbols** — warnings are drawn as triangles in the Australian Warning System colours, growing with the warning level; incidents are circles styled by status: solid while crews are responding, faded once under control, dashed outline when safe or complete
-- **Feed health** — the footer shows when VicEmergency last published its data; a ⚠️ appears if the data is stale, a backup feed (VicEmergency or fire danger) is in use or the earthquake feed is down
+- **Feed health** — the footer shows when VicEmergency last published its data ("Updated 9:26 am"); a ⚠️ appears if the data is stale, a backup feed (VicEmergency or fire danger) is in use, the earthquake feed is down, or an optional feed you have switched on stops answering
 - **CFA district radio** — each CFA incident (in the list and in its map popup) links to the Broadcastify feed of the CFA dispatch channel for that incident's CFA district (listening requires a free Broadcastify account)
 - **Category filter** — click a category chip to show only those incidents in the list and on the map; click it again (or ✕ Show all, the zone name, or an empty part of the widget) to show everything
 - **Scrolling incident list** — the list scrolls on its own so the map always stays on screen
+- **Duplicate reports grouped** — when several reports are most likely the same incident (same type, within 3 km and 30 minutes of each other, none finished), they are shown as one row and one map dot: "Westernport Rd, Lang Lang · 3 reports ▸". The row uses the most precise place name, the nearest distance, the first report's time, all appliances added together and the most serious status. Click **3 reports ▸** to see each original report — nothing is dropped. Warnings, earthquakes and finished incidents are never grouped, and alerts still come from every report
+- **Road disruptions (optional)** — crashes, closures and hazards on state and council roads from the Department of Transport and Planning, listed with the other Transport incidents. A road report of a crash is grouped with the matching VicEmergency report. Needs your own free key — see [Optional feeds](#optional-feeds)
+- **Air quality (optional)** — the rating of the nearest EPA Victoria air monitoring site within 60 km (Good, Fair, Poor, Very Poor, Extremely Poor) next to your fire danger district, coloured by rating; click it to open EPA AirWatch. Needs your own free key — see [Optional feeds](#optional-feeds)
 - **Live incident tracking** — fires, floods, storms, transport, hazmat, outages within a configurable radius
 - **Interactive Leaflet map** — light or dark Esri map (no API key needed), clickable incident markers with popups, warning-area outlines, dashed watch zone ring
 - **Earthquakes** — recent quakes from Geoscience Australia within your radius, with magnitude, time since the quake and number of "felt" reports
@@ -28,8 +33,8 @@ Fetches directly from the official [VicEmergency](https://emergency.vic.gov.au) 
 - **7 category groups** — Fire, Flood, Storm, Transport, Hazmat, Outages, Quake with emoji chips and counts
 - **Victorian coal generators** — an eighth tile shows Yallourn, Loy Yang A and Loy Yang B output as a % of full capacity, coloured by AEMO's declared Lack of Reserve (LOR) level for Victoria (amber LOR2, red LOR3). Click it for each unit's output, planned/unplanned outages with expected return dates, forecast LOR notices, and the three sites on the map
 - **Nearest incident** — distance and compass bearing updated every 2 minutes
-- **Click-to-pan** — tap an incident row to zoom the map to it, tap again to zoom back out
-- **Responsible agency on hover** — hover over an incident (in the list or on the map) to see which agency is handling it, e.g. CFA, Forest Fire Management Victoria or VICSES. CFA radio links appear only on CFA incidents
+- **Click-to-pan** — tap an incident row or a category chip to zoom the map to it, tap again to zoom back out. If the map is hidden it opens; it rolls up again once all incidents have cleared
+- **Responsible agency on hover** — hover over an incident (in the list or on the map) to see which agency is handling it, e.g. CFA, Forest Fire Management Victoria or VICSES. For grouped reports the map lists every agency involved. CFA radio links appear only on CFA incidents
 - **Auto-collapse** — compact banner when all clear, expands automatically when incidents appear
 - **In-widget settings** — gear icon opens a config panel; click the map to pick your home location
 - **Local emergency radio** — the footer links to the official ABC emergency broadcaster for your home location (e.g. ABC Central Victoria 91.1 FM around Bendigo, ABC Gippsland 828 AM around Sale) with its frequency, plus any local community emergency broadcaster nearby (e.g. UGFM, Alpine Radio)
@@ -99,12 +104,29 @@ All settings are accessible via the ⚙️ gear icon or the config file at `~/.v
 | `ALERT_LEVEL` | `"watch_and_act"` | Lowest warning level that alerts: `"advice"`, `"watch_and_act"` or `"emergency_warning"`. A warning covering your home always alerts |
 | `ALERT_SOUND` | `true` | Play a sound with each alert |
 | `QUAKE_MAX_AGE_H` | `72` | Show earthquakes from the last this-many hours (feed covers 7 days) |
+| `ROADS_KEY` | `""` | Optional: your Transport Victoria Open Data key for road disruptions. Empty = off |
+| `EPA_KEY` | `""` | Optional: your EPA Victoria API key for air quality. Empty = off |
 
 Widget position is set in the `.jsx` file:
 
 ```js
 const WIDGET_POSITION = { top: "20px", right: "20px" };
 ```
+
+---
+
+## Optional feeds
+
+Two feeds need a free key of your own. Keys are personal — each one is tied to its owner's account and has its own usage limit — so none is built into the widget. The widget works fully without them; with no key there is no extra download, no empty tile and no message.
+
+| Feed | What it adds | Get a free key |
+|---|---|---|
+| **Road disruptions** — Department of Transport and Planning | Crashes, closures and hazards on state and council roads, near real-time | Register at the [Transport Victoria Open Data Portal](https://opendata-signup.transport.vic.gov.au/). Once signed in, the key is under **My Account → Profile → API Tokens → Subscription Keys** (a *Data Platform API token* is a different thing and will not work) |
+| **Air quality** — EPA Victoria | Current air quality rating at the nearest monitoring site | Sign up at the [EPA Developer Portal](https://portal.api.epa.vic.gov.au/) and subscribe to the **Environment Monitoring** product; the key is then shown in your profile |
+
+**To switch a feed on:** click ⚙️ on the widget, paste the key into **Road disruptions key** or **Air quality key** (each has a *get a free key ↗* link), and click **Save**. The feed starts straight away. To switch it off again, clear the field and save.
+
+Keys are stored only in your own `~/.vicemergency-config.json`. To stay well inside each feed's usage limit the widget fetches road disruptions at most every 4 minutes and air quality every 15 minutes, and keeps the last good answer (shown for up to 30 minutes) in `~/.vicemergency-roads.json` and `~/.vicemergency-air.json`. If a feed stops answering or your key is not accepted, the widget carries on without it and the footer ⚠️ says which feed and why.
 
 ---
 
@@ -201,6 +223,11 @@ If the primary GeoJSON endpoint fails:
 
 The feed status dot in the banner indicates the active source: green for primary GeoJSON, amber for a fallback endpoint, red on total failure. Fallback feeds have reduced data (no warning polygons, no CAP event types, no heat or asthma alerts) but still provide incident locations and categories; fire danger then comes from the CFA feeds.
 
+### Road Disruptions & Air Quality (optional)
+
+- **Road disruptions:** `api.opendata.transport.vic.gov.au/api/opendata/roads/disruptions/unplanned/v3`, Department of Transport and Planning ([Unplanned Disruptions – Road](https://opendata.transport.vic.gov.au/dataset/unplanned-disruptions-road)). The key goes in the `KeyId` request header. Disruptions marked inactive are left out; the rest within `RADIUS_KM` join the 🚗 Transport group
+- **Air quality:** `gateway.api.epa.vic.gov.au/environmentMonitoring/v1/sites?environmentalSegment=air`, EPA Victoria ([Environment Monitoring API](https://discover.data.vic.gov.au/dataset/environment-monitoring-api)). The key goes in the `X-API-Key` request header. The PM2.5 rating is used where a site reports one
+
 ### Category Groups
 
 | Group | Example incident types |
@@ -220,6 +247,8 @@ The feed status dot in the banner indicates the active source: green for primary
 - [Earthquakes@GA — Geoscience Australia](https://earthquakes.ga.gov.au)
 - [Broadcastify — Victoria feeds](https://www.broadcastify.com/listen/stid/152)
 - [CFA RSS Feeds](https://www.cfa.vic.gov.au/rss-feeds)
+- [Transport Victoria Open Data Portal](https://opendata.transport.vic.gov.au)
+- [EPA Victoria Developer Portal](https://portal.api.epa.vic.gov.au/)
 - [Bureau of Meteorology Fire Weather Services](http://www.bom.gov.au/weather-services/fire-weather-centre/index.shtml)
 
 ---
@@ -243,4 +272,4 @@ For Windows users, similar functionality could be achieved by packaging this wid
 
 MIT License — see [LICENSE](LICENSE) for details.
 
-Data sourced from the State of Victoria under [Creative Commons Attribution 3.0 Australia](https://creativecommons.org/licenses/by/3.0/au/). Earthquake data © Commonwealth of Australia (Geoscience Australia), [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/).
+Data sourced from the State of Victoria under [Creative Commons Attribution 3.0 Australia](https://creativecommons.org/licenses/by/3.0/au/). Earthquake data © Commonwealth of Australia (Geoscience Australia), [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/). Optional road disruption data © State of Victoria (Department of Transport and Planning) and air quality data © EPA Victoria, both under Creative Commons Attribution licences.
