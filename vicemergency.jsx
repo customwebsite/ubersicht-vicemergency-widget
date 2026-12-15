@@ -10,7 +10,7 @@
  *   3. Edit HOME_LAT / HOME_LON below to your location
  *   4. Optionally adjust RADIUS_KM and WIDGET_POSITION
  *
- * @version 1.11.1
+ * @version 1.11.2
  * @see https://github.com/customwebsite/vicemergency-ha
  */
 
@@ -175,7 +175,7 @@ import { run } from "uebersicht";
 // ▸ UPDATE FROM GITHUB — settings panel "Update from GitHub" link
 // ─────────────────────────────────────────────────────────────
 
-const WIDGET_VERSION = "1.11.1"; // keep in step with @version above
+const WIDGET_VERSION = "1.11.2"; // keep in step with @version above
 const GITHUB_REPO = "customwebsite/ubersicht-vicemergency-widget";
 const RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 
@@ -736,6 +736,11 @@ function parseRoads(env, cfg) {
 
 const AIR_COLOURS = { "good": "#4CAF50", "fair": "#FFC107", "moderate": "#FFC107", "poor": "#FF9800", "very poor": "#E53935", "extremely poor": "#7B1FA2" };
 
+// EPA writes units as HTML entities ("&micro;g/m&sup3;")
+function unitText(u) {
+  return htmlToText(String(u || "").replace(/&micro;/g, "\u00b5").replace(/&sup2;/g, "\u00b2").replace(/&sup3;/g, "\u00b3").replace(/&deg;/g, "\u00b0"));
+}
+
 // Nearest EPA air monitoring site (within 60 km) that has a current rating
 function parseAir(env, cfg) {
   const recs = env && env.data && Array.isArray(env.data.records) ? env.data.records : [];
@@ -750,9 +755,10 @@ function parseAir(env, cfg) {
     const pick = advices.find((a) => /PM2\.?5/i.test(a.healthParameter || "")) || advices[0];
     const dist = haversine(cfg.HOME_LAT, cfg.HOME_LON, lat, lon);
     if (dist > 60) continue;
-    if (!best || dist < best.dist) best = { site: r.siteName || "", rating: pick.healthAdvice, param: pick.healthParameter || "", value: pick.averageValue, unit: pick.unit || "", dist: Math.round(dist) };
+    if (!best || dist < best.dist) best = { site: r.siteName || "", rating: pick.healthAdvice, param: pick.healthParameter || "", value: pick.averageValue, unit: unitText(pick.unit), epaColour: pick.healthAdviceColor, dist: Math.round(dist) };
   }
-  if (best) best.colour = AIR_COLOURS[String(best.rating).toLowerCase()] || "#90A4AE";
+  // EPA's own colour for the rating; our table only if EPA sends none
+  if (best) best.colour = (/^#[0-9a-f]{3,8}$/i.test(best.epaColour || "") ? best.epaColour : null) || AIR_COLOURS[String(best.rating).toLowerCase()] || "#90A4AE";
   return best;
 }
 
