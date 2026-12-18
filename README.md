@@ -30,7 +30,7 @@ Works out of the box: every built-in feed is open public data, with no sign-up o
 - **Interactive Leaflet map** — light or dark Esri map (no API key needed), clickable incident markers with popups, warning-area outlines, dashed watch zone ring
 - **Earthquakes** — recent quakes from Geoscience Australia within your radius, with magnitude, time since the quake and number of "felt" reports
 - **Australian Warning System** — tracks Advice, Watch & Act, and Emergency Warning levels with colour-coded badges
-- **7 category groups** — Fire, Flood, Storm, Transport, Hazmat, Outages, Quake with emoji chips and counts
+- **8 category groups** — Fire, Flood, Storm, Transport, Hazmat, Outages, Quake and Other with emoji chips and counts
 - **Victorian coal generators** — an eighth tile shows Yallourn, Loy Yang A and Loy Yang B output as a % of full capacity, coloured by AEMO's declared Lack of Reserve (LOR) level for Victoria (amber LOR2, red LOR3). Click it for each unit's output, planned/unplanned outages with expected return dates, forecast LOR notices, and the three sites on the map
 - **Nearest incident** — distance and compass bearing updated every 2 minutes
 - **Click-to-pan** — tap an incident row or a category chip to zoom the map to it, tap again to zoom back out. If the map is hidden it opens; it rolls up again once all incidents have cleared
@@ -239,6 +239,7 @@ The feed status dot in the banner indicates the active source: green for primary
 | ☣️ Hazmat & Health | Hazardous Material, Medical, Shark Sighting, Water Pollution |
 | ⚡ Outages & Closures | Power/Gas/Water Outage, Road Closed, School/Beach/Park Closure |
 | 🌏 Quake | Earthquakes from Geoscience Australia |
+| ❔ Other | Anything VicEmergency itself labels "Other" (e.g. some CFA and Triple Zero Victoria incidents) |
 
 ### References
 

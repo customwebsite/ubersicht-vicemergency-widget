@@ -10,7 +10,7 @@
  *   3. Edit HOME_LAT / HOME_LON below to your location
  *   4. Optionally adjust RADIUS_KM and WIDGET_POSITION
  *
- * @version 1.11.2
+ * @version 1.11.4
  * @see https://github.com/customwebsite/vicemergency-ha
  */
 
@@ -175,7 +175,7 @@ import { run } from "uebersicht";
 // ▸ UPDATE FROM GITHUB — settings panel "Update from GitHub" link
 // ─────────────────────────────────────────────────────────────
 
-const WIDGET_VERSION = "1.11.2"; // keep in step with @version above
+const WIDGET_VERSION = "1.11.4"; // keep in step with @version above
 const GITHUB_REPO = "customwebsite/ubersicht-vicemergency-widget";
 const RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 
@@ -1951,6 +1951,7 @@ const GROUP_META = {
   hazmat_health:    { label: "Hazmat",    emoji: "\u2623\uFE0F", colour: "#66BB6A" },
   outages_closures: { label: "Outages",   emoji: "\u26A1",       colour: "#78909C" },
   quake:            { label: "Quake",     emoji: "\uD83C\uDF0F", colour: "#A1887F" },
+  other:            { label: "Other",     emoji: "\u2754",       colour: "#BDBDBD" },
 };
 
 const WARNING_BADGE = {
@@ -2002,7 +2003,20 @@ export const render = ({ output }) => {
 
   const { error, incidents, feedSource, feedUpdated, conditions } = parseFeed(feedData, cfg);
   if (!error) {
-    incidents.push(...parseQuakes(quakeData, cfg));
+    const quakes = parseQuakes(quakeData, cfg);
+    // VicEmergency repeats Geoscience Australia's earthquakes in its own feed.
+    // Show each quake once: keep the GA report (magnitude, felt reports) and
+    // drop the VicEmergency copy, carrying its link across.
+    for (let i = incidents.length - 1; i >= 0; i--) {
+      const v = incidents[i];
+      if (v.category1 !== "Earthquake") continue;
+      const g = quakes.find((q) => (q.location || "").toLowerCase() === (v.location || "").toLowerCase()
+        && haversine(q.lat, q.lon, v.lat, v.lon) <= 10);
+      if (!g) continue;
+      if (!g.link && v.link) g.link = v.link;
+      incidents.splice(i, 1);
+    }
+    incidents.push(...quakes);
     incidents.push(...parseRoads(roadsEnv, cfg));
     incidents.sort((a, b) => (b.homeInside ? 1 : 0) - (a.homeInside ? 1 : 0) || a.distance - b.distance);
   }
