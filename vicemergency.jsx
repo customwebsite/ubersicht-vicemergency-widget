@@ -10,7 +10,7 @@
  *   3. Edit HOME_LAT / HOME_LON below to your location
  *   4. Optionally adjust RADIUS_KM and WIDGET_POSITION
  *
- * @version 1.11.4
+ * @version 1.11.5
  * @see https://github.com/customwebsite/vicemergency-ha
  */
 
@@ -175,7 +175,7 @@ import { run } from "uebersicht";
 // ▸ UPDATE FROM GITHUB — settings panel "Update from GitHub" link
 // ─────────────────────────────────────────────────────────────
 
-const WIDGET_VERSION = "1.11.4"; // keep in step with @version above
+const WIDGET_VERSION = "1.11.5"; // keep in step with @version above
 const GITHUB_REPO = "customwebsite/ubersicht-vicemergency-widget";
 const RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 
@@ -2668,6 +2668,27 @@ export const render = ({ output }) => {
           <label>Radius (km)</label>
           <input id="ve-cfg-radius" type="number" min="1" max="500" defaultValue={cfg.RADIUS_KM} />
 
+          <label>Exclude burn areas</label>
+          <input id="ve-cfg-burn" type="checkbox" defaultChecked={cfg.EXCLUDE_BURN_AREA} />
+
+          <label>Fire district</label>
+          <select id="ve-cfg-district" defaultValue={cfg.FIRE_DISTRICT || "auto"}>
+            <option value="auto">Auto (from location)</option>
+            {FIRE_DISTRICTS.map((d) => <option key={d} value={d}>{d}</option>)}
+          </select>
+
+          <label>ABC radio station</label>
+          <select id="ve-cfg-abc" defaultValue={cfg.ABC_STATION || "auto"}>
+            <option value="auto">Auto (from location)</option>
+            {Object.entries(ABC_STATIONS).map(([slug, name]) => <option key={slug} value={slug}>{name}</option>)}
+          </select>
+
+          <label>Show map</label>
+          <select id="ve-cfg-showmap" defaultValue={String(cfg.SHOW_MAP)}>
+            <option value="auto">Auto (when incidents)</option>
+            <option value="true">Always</option>
+            <option value="false">Never</option>
+          </select>
 
           <label>Map height (px)</label>
           <input id="ve-cfg-height" type="number" min="100" max="600" defaultValue={cfg.MAP_HEIGHT} />
@@ -2681,16 +2702,6 @@ export const render = ({ output }) => {
             <option value="dark">Dark</option>
           </select>
 
-          <label>Show map</label>
-          <select id="ve-cfg-showmap" defaultValue={String(cfg.SHOW_MAP)}>
-            <option value="auto">Auto (when incidents)</option>
-            <option value="true">Always</option>
-            <option value="false">Never</option>
-          </select>
-
-          <label>Exclude burn areas</label>
-          <input id="ve-cfg-burn" type="checkbox" defaultChecked={cfg.EXCLUDE_BURN_AREA} />
-
           <label title="The whole widget disappears when there are no incidents and comes back by itself when one appears">Invisible when all clear</label>
           <input id="ve-cfg-hide" type="checkbox" defaultChecked={cfg.HIDE_WHEN_CLEAR}
                  title="The whole widget disappears when there are no incidents and comes back by itself when one appears" />
@@ -2701,17 +2712,8 @@ export const render = ({ output }) => {
           <label>Quake max age (h)</label>
           <input id="ve-cfg-quakeage" type="number" min="1" max="168" defaultValue={cfg.QUAKE_MAX_AGE_H} />
 
-          <label>ABC radio station</label>
-          <select id="ve-cfg-abc" defaultValue={cfg.ABC_STATION || "auto"}>
-            <option value="auto">Auto (from location)</option>
-            {Object.entries(ABC_STATIONS).map(([slug, name]) => <option key={slug} value={slug}>{name}</option>)}
-          </select>
-
-          <label>Fire district</label>
-          <select id="ve-cfg-district" defaultValue={cfg.FIRE_DISTRICT || "auto"}>
-            <option value="auto">Auto (from location)</option>
-            {FIRE_DISTRICTS.map((d) => <option key={d} value={d}>{d}</option>)}
-          </select>
+          <label>Min quake magnitude</label>
+          <input id="ve-cfg-quakemag" type="number" step="0.1" min="0" max="9" defaultValue={cfg.QUAKE_MIN_MAG} />
 
           <label>Alerts</label>
           <input id="ve-cfg-alerts" type="checkbox" defaultChecked={cfg.ALERTS} />
@@ -2725,9 +2727,6 @@ export const render = ({ output }) => {
 
           <label>Alert sound</label>
           <input id="ve-cfg-alertsound" type="checkbox" defaultChecked={cfg.ALERT_SOUND} />
-
-          <label>Min quake magnitude</label>
-          <input id="ve-cfg-quakemag" type="number" step="0.1" min="0" max="9" defaultValue={cfg.QUAKE_MIN_MAG} />
 
           <label>Road disruptions key <span className="ve-key-link" onClick={(e) => { e.stopPropagation(); run(`open '${ROADS_SIGNUP}'`); }}>(get a free key {"\u2197"})</span></label>
           <input id="ve-cfg-roadskey" type="password" placeholder="optional" defaultValue={cfg.ROADS_KEY || ""} />
