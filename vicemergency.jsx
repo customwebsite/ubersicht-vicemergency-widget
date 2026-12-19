@@ -10,7 +10,7 @@
  *   3. Edit HOME_LAT / HOME_LON below to your location
  *   4. Optionally adjust RADIUS_KM and WIDGET_POSITION
  *
- * @version 1.11.5
+ * @version 1.11.6
  * @see https://github.com/customwebsite/vicemergency-ha
  */
 
@@ -175,7 +175,7 @@ import { run } from "uebersicht";
 // ▸ UPDATE FROM GITHUB — settings panel "Update from GitHub" link
 // ─────────────────────────────────────────────────────────────
 
-const WIDGET_VERSION = "1.11.5"; // keep in step with @version above
+const WIDGET_VERSION = "1.11.6"; // keep in step with @version above
 const GITHUB_REPO = "customwebsite/ubersicht-vicemergency-widget";
 const RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 
@@ -689,6 +689,9 @@ function parseQuakes(data, cfg) {
 const ROADS_SIGNUP = "https://opendata-signup.transport.vic.gov.au/";
 const EPA_SIGNUP = "https://portal.api.epa.vic.gov.au/";
 const AIRWATCH_URL = "https://www.epa.vic.gov.au/check-air-and-water-quality";
+const HEAT_URL = "https://www.health.vic.gov.au/environmental-health/heat-health-alert-status";
+const ASTHMA_URL = "https://www.health.vic.gov.au/environmental-health/epidemic-thunderstorm-asthma-risk-forecast";
+const TFB_URL = "https://www.cfa.vic.gov.au/warnings-restrictions/fire-bans-ratings-and-restrictions/about-total-fire-bans";
 
 function parseRoads(env, cfg) {
   const data = env && env.data;
@@ -2432,14 +2435,15 @@ export const render = ({ output }) => {
                       <span className={st ? "ve-fdr" : "ve-fdr ve-fdr-none"} style={st ? { background: st.colour, color: st.text } : undefined}>
                         {dayLabel(day.date)} {st ? st.label.charAt(0) : "\u2013"}
                       </span>
-                      {day.tfb && <span className="ve-tfb">TFB</span>}
+                      {day.tfb && <span className="ve-tfb" title="Total Fire Ban \u2014 click for the CFA page" onClick={(e) => { e.stopPropagation(); run(`open '${TFB_URL}'`); }}>TFB</span>}
                     </span>
                   );
                 })}
               </span>
             )}
             {!fire.unavailable && fire.heat && (
-              <span className="ve-health-alert ve-heat" title="Heat Health Alert for this district">{"\uD83C\uDF21\uFE0F"} {fire.heat}</span>
+              <span className="ve-health-alert ve-heat" title="Heat Health Alert for this district \u2014 click for the Department of Health page"
+                    onClick={(e) => { e.stopPropagation(); run(`open '${HEAT_URL}'`); }}>{"\uD83C\uDF21\uFE0F"} {fire.heat}</span>
             )}
             {air && (
               <span className="ve-health-alert ve-air" style={{ color: air.colour, borderColor: air.colour }}
@@ -2449,7 +2453,8 @@ export const render = ({ output }) => {
               </span>
             )}
             {!fire.unavailable && fire.asthma && (
-              <span className="ve-health-alert ve-asthma" title="Epidemic thunderstorm asthma forecast">Thunderstorm asthma: {fire.asthma}</span>
+              <span className="ve-health-alert ve-asthma" title="Epidemic thunderstorm asthma forecast \u2014 click for the Department of Health page"
+                    onClick={(e) => { e.stopPropagation(); run(`open '${ASTHMA_URL}'`); }}>Thunderstorm asthma: {fire.asthma}</span>
             )}
           </div>
         )}
@@ -3118,6 +3123,7 @@ export const className = `
   .ve-fdr { padding: 1px 7px; border-radius: 10px; font-weight: 700; font-size: 10px; white-space: nowrap; }
   .ve-fdr-none { background: rgba(255,255,255,0.06); color: #8E8E93; font-weight: 500; }
   .ve-fire-na { color: #8E8E93; }
+  .ve-health-alert, .ve-tfb { cursor: pointer; }
   .ve-health-alert { padding: 1px 7px; border-radius: 10px; font-size: 10px; font-weight: 600; }
   .ve-heat { background: rgba(229,57,53,0.18); color: #FF8A80; }
   .ve-asthma { background: rgba(171,71,188,0.20); color: #E1BEE7; }
