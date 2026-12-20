@@ -10,7 +10,7 @@
  *   3. Edit HOME_LAT / HOME_LON below to your location
  *   4. Optionally adjust RADIUS_KM and WIDGET_POSITION
  *
- * @version 1.11.6
+ * @version 1.11.7
  * @see https://github.com/customwebsite/vicemergency-ha
  */
 
@@ -175,7 +175,7 @@ import { run } from "uebersicht";
 // ▸ UPDATE FROM GITHUB — settings panel "Update from GitHub" link
 // ─────────────────────────────────────────────────────────────
 
-const WIDGET_VERSION = "1.11.6"; // keep in step with @version above
+const WIDGET_VERSION = "1.11.7"; // keep in step with @version above
 const GITHUB_REPO = "customwebsite/ubersicht-vicemergency-widget";
 const RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 
@@ -1864,6 +1864,13 @@ const COAL_SITES = [
   { name: "Loy Yang A", lat: -38.252414, lon: 146.575334, prefix: "LYA",   side: "left" },
   { name: "Loy Yang B", lat: -38.255503, lon: 146.586018, prefix: "LOYYB", side: "right" },
 ];
+// Current owner per station (checked Dec 2026)
+const COAL_OWNERS = [
+  ["YWPS",  "EnergyAustralia"],
+  ["LYA",   "AGL"],
+  ["LOYYB", "Alinta"],
+];
+const coalOwner = (duid) => COAL_OWNERS.find(([p]) => duid.startsWith(p)) || null;
 const COAL_CAPACITY = COAL_UNITS.reduce((s, u) => s + u[2], 0);   // 4,890 MW
 const COAL_DOWN_MW = 10;   // below this a unit counts as down
 
@@ -2524,7 +2531,7 @@ export const render = ({ output }) => {
             </div>
             {coal.units.map((u) => (
               <div key={u.duid} className={`ve-coal-unit ${u.down ? "ve-coal-down" : ""}`}>
-                <span>{u.name}</span>
+                <span>{u.name}{coalOwner(u.duid) ? <span className="ve-coal-owner"> {"\u00b7"} {coalOwner(u.duid)[1]}</span> : null}</span>
                 <span className="ve-coal-pct">{u.pct === null ? "\u2013" : `${u.pct}%`}</span>
                 <span className="ve-coal-flag">{u.down ? "DOWN" : ""}</span>
                 {u.down && u.note ? <span className="ve-coal-note">{u.note}</span> : null}
@@ -2990,9 +2997,10 @@ export const className = `
   .ve-coal-forecast { color: #8E8E93; margin-bottom: 2px; }
   .ve-coal-summary { color: #8E8E93; margin: 4px 0 4px; }
   .ve-coal-unit { display: grid; grid-template-columns: 1fr 44px 44px; padding: 1px 0; }
+  .ve-coal-owner { color: #8E8E93; font-size: 10px; font-weight: 400; }
   .ve-coal-pct { text-align: right; font-variant-numeric: tabular-nums; }
   .ve-coal-flag { text-align: right; font-weight: 700; font-size: 10px; }
-  .ve-coal-down { color: #8E8E93; }
+  .ve-coal-down { color: #FF3B30; font-weight: 600; }
   .ve-coal-note { grid-column: 1 / -1; font-size: 10px; padding-left: 10px; color: #8E8E93; }
   .ve-coal-source { margin-top: 5px; font-size: 10px; color: #636366; }
 
